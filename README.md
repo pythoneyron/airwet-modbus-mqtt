@@ -87,15 +87,60 @@ docker compose exec mosquitto mosquitto_pub -t airwet/smoke -q 1 -m ready
 
 ```bash
 docker compose run --rm --build test
-docker compose run --rm test python -m pytest --cov=airwet
-docker compose run --rm test ruff check .
-docker compose run --rm test ruff format --check .
-docker compose run --rm test mypy
+docker compose run --rm --build test python -m pytest --cov=airwet
+docker compose run --rm --build test ruff check .
+docker compose run --rm --build test ruff format --check .
+docker compose run --rm --build test mypy
+```
+
+Для всех проверок последовательно в одном контейнере выполните команду
+
+```bash
+docker compose run --rm --build test sh -ec 'ruff check .; ruff format --check .; mypy; python -m pytest'
+```
+
+Для форматирования с сохранением изменений на хосте подключите каталоги
+`src` и `tests` и запустите Ruff с UID и GID текущего пользователя.
+
+```bash
+docker compose run --rm --build --user "$(id -u):$(id -g)" \
+  --volume "$PWD/src:/app/src" \
+  --volume "$PWD/tests:/app/tests" \
+  test ruff format --no-cache .
 ```
 
 Production-образ содержит только приложение и его runtime-зависимости.
 Development-образ содержит дополнительно тесты, pytest, pytest-cov, Ruff
 и mypy. Оба образа собираются из `uv.lock` на базе Python 3.12.
+
+### Команды Makefile
+
+Для использования Makefile нужны GNU Make, Docker с Docker Compose v2
+и запущенный Docker Engine. Команды выполняются из корня проекта
+в Unix-совместимом окружении (macOS, Linux или WSL).
+Python и uv на хосте для этих команд не требуются.
+
+| Команда | Назначение |
+|---|---|
+| `make help` | Список доступных команд |
+| `make build` | Сборка образов приложения и тестов |
+| `make up` | Сборка и запуск приложения и брокера в фоне |
+| `make down` | Остановка и удаление контейнеров |
+| `make logs` | Просмотр журналов сервисов |
+| `make ps` | Состояние всех контейнеров, включая завершённые |
+| `make test` | Запуск pytest с подробным выводом |
+| `make lint` | Проверка кода Ruff |
+| `make format` | Форматирование Python-файлов в `src` и `tests` на хосте |
+| `make format-check` | Проверка форматирования без изменений файлов |
+| `make typecheck` | Проверка типов mypy |
+| `make coverage` | Запуск тестов с отчётом о покрытии |
+| `make check` | Все проверки последовательно в одном временном контейнере |
+
+Команды проверки пересобирают development-образ перед запуском, поэтому
+учитывают текущие изменения исходного кода и настроек. `make check`
+останавливается на первой неуспешной проверке и возвращает ненулевой код.
+Команда `make format` записывает результат форматирования в рабочие файлы
+через bind mounts.
 
 ### Локальная разработка с uv
 
