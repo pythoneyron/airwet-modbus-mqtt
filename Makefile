@@ -1,13 +1,15 @@
 COMPOSE := docker compose
 TEST := $(COMPOSE) run --rm --build test
 
-.PHONY: help build up down logs ps test lint format format-check typecheck coverage check
+.PHONY: help build up demo subscribe down logs ps test lint format format-check typecheck coverage check
 
 help:
 	@printf '%s\n' \
 		'make help         Show available commands' \
 		'make build        Build application and test images' \
 		'make up           Build and start services' \
+		'make demo         Build and start app in demo mode and Mosquitto' \
+		'make subscribe    Subscribe to zone MQTT topics' \
 		'make down         Stop and remove services' \
 		'make logs         Show service logs' \
 		'make ps           Show service status' \
@@ -24,6 +26,12 @@ build:
 
 up:
 	$(COMPOSE) up -d --build
+
+demo:
+	APP_MODE=demo $(COMPOSE) up -d --build app mosquitto
+
+subscribe:
+	$(COMPOSE) exec mosquitto mosquitto_sub -t 'airwet/zones/+' -q 1 -v
 
 down:
 	$(COMPOSE) down

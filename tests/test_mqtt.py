@@ -306,11 +306,12 @@ def test_close_stops_loop_after_disconnect_error(
     client.loop_stop.assert_called_once_with()
 
 
-def test_loop_start_failure(client_factory: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+def test_loop_start_failure(client_factory: MagicMock) -> None:
     client = client_factory.return_value
     client.loop_start.return_value = mqtt.MQTT_ERR_INVAL
     publisher = MqttPublisher(_CONFIG)
-    publisher.start()
-    assert "MQTT network loop could not start" in caplog.text
+    with pytest.raises(RuntimeError, match="MQTT network loop could not start"):
+        publisher.start()
     publisher.close()
-    client.loop_stop.assert_not_called()
+    client.disconnect.assert_called_once_with()
+    client.loop_stop.assert_called_once_with()

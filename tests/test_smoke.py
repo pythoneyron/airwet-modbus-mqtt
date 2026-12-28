@@ -1,37 +1,69 @@
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import pytest
 
-def _run_app(path: Path) -> subprocess.CompletedProcess[str]:
-    environment = dict(os.environ)
-    for key in ("MQTT_HOST", "MQTT_PORT", "APP_MODE"):
-        environment.pop(key, None)
-    environment["CONFIG_PATH"] = str(path)
-    return subprocess.run(
-        [sys.executable, "-m", "airwet"],
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=10,
+
+def _environment(path: Path) -> dict[str, str]:
+    return dict(
+        os.environ,
+        CONFIG_PATH=str(path),
+        APP_MODE="demo",
+        MQTT_HOST="127.0.0.1",
+        MQTT_PORT="1",
     )
 
 
-def test_module_entry_point(config_file: Path) -> None:
-    result = _run_app(config_file)
-    assert result.returncode == 0
-    assert result.stderr == ""
-    assert result.stdout.strip() == (
-        "Airwet configuration loaded (mode=demo, zones=2, sensors=3, poll_interval=1s)"
-    )
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_module_entry_point(config_file: Path, tmp_path: Path, signum: signal.Signals) -> None:
+    log_path = tmp_path / "app.log"
+    with (
+        log_path.open("w", encoding="utf-8") as log,
+        subprocess.Popen(
+            [sys.executable, "-m", "airwet"],
+            env=_environment(config_file),
+            stdout=log,
+            stderr=log,
+            text=True,
+        ) as process,
+    ):
+        try:
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                if "MQTT broker unavailable at startup" in log_path.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.02)
+            assert process.poll() is None
+            assert "MQTT broker unavailable at startup" in log_path.read_text(encoding="utf-8")
+            process.send_signal(signum)
+            assert process.wait(timeout=10) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "Airwet starting (mode=demo, zones=2, sensors=3, poll_interval=1s)" in log_text
+    assert "MQTT client stopped" in log_text
+    assert "Airwet stopped" in log_text
 
 
 def test_module_config_error(tmp_path: Path) -> None:
     path = tmp_path / "invalid.json"
     path.write_text('{"zones": {}}', encoding="utf-8")
-    result = _run_app(path)
+    result = subprocess.run(
+        [sys.executable, "-m", "airwet"],
+        env=_environment(path),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr.strip() == "modbus must be a JSON object with string keys"
+    assert "modbus must be a JSON object with string keys" in result.stderr
+    assert "Airwet starting" not in result.stderr

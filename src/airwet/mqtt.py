@@ -54,8 +54,7 @@ class MqttPublisher:
         self._started = True
         rc = self._client.loop_start()
         if rc != mqtt.MQTT_ERR_SUCCESS:
-            self._started = False
-            logger.warning("MQTT network loop could not start: %s", mqtt.error_string(rc))
+            raise RuntimeError(f"MQTT network loop could not start: {mqtt.error_string(rc)}")
 
     def publish(self, zone: ZoneConfig, result: ZoneResult) -> None:
         if not self._client.is_connected():
