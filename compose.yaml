@@ -4,13 +4,13 @@ services:
       context: .
       target: production
     environment:
-      MQTT_HOST: ${MQTT_HOST:-mosquitto}
-      MQTT_PORT: ${MQTT_PORT:-1883}
-      CONFIG_PATH: ${CONFIG_PATH:-/app/input.json}
-      APP_MODE: ${APP_MODE:-demo}
+      MQTT_HOST:
+      MQTT_PORT:
+      CONFIG_PATH: ${CONFIG_PATH-/app/input.json}
+      APP_MODE:
     volumes:
       - type: bind
-        source: ./input.json
+        source: ${CONFIG_FILE:-./input.example.json}
         target: ${CONFIG_PATH:-/app/input.json}
         read_only: true
         bind:

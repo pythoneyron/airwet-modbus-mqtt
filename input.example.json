@@ -1,0 +1,59 @@
+{
+    "modbus": {
+        "port": "/dev/ttyUSB0",
+        "baudRate": 19200,
+        "dataBits": 8,
+        "parity": "none",
+        "stopBits": 1,
+        "timeout": 1000
+    },
+    "mqtt": {
+        "host": "mosquitto",
+        "port": 1883,
+        "topic": "airwet/zones"
+    },
+    "poll_interval": 1000,
+    "hysteresis": 5,
+    "zones": {
+        "236": {
+            "settings": {
+                "name": "Зона 1",
+                "num": 1,
+                "hum": {
+                    "233": {
+                        "active": true,
+                        "set": 35
+                    }
+                },
+                "devs": {
+                    "123": {
+                        "addr": 2,
+                        "type": "s"
+                    }
+                }
+            }
+        },
+        "237": {
+            "settings": {
+                "name": "Детская и Спальня",
+                "num": 2,
+                "hum": {
+                    "234": {
+                        "active": true,
+                        "set": 35
+                    }
+                },
+                "devs": {
+                    "1134": {
+                        "addr": 6,
+                        "type": "s"
+                    },
+                    "1265": {
+                        "addr": 5,
+                        "type": "s"
+                    }
+                }
+            }
+        }
+    }
+}
