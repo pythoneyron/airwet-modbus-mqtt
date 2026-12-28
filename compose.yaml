@@ -1,0 +1,36 @@
+services:
+  app:
+    build:
+      context: .
+      target: production
+    environment:
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      CONFIG_PATH: ${CONFIG_PATH:-/app/input.json}
+      APP_MODE: ${APP_MODE:-demo}
+    volumes:
+      - type: bind
+        source: ./input.json
+        target: ${CONFIG_PATH:-/app/input.json}
+        read_only: true
+        bind:
+          create_host_path: false
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "127.0.0.1:${MQTT_PUBLISHED_PORT:-18883}:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1", "-p", "1883", "-t", "airwet/healthcheck", "-m", "ok", "-q", "1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: development
