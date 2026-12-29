@@ -3,6 +3,11 @@ services:
     build:
       context: .
       target: production
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       MQTT_HOST:
       MQTT_PORT:
@@ -18,6 +23,11 @@ services:
 
   mosquitto:
     image: eclipse-mosquitto:2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:${MQTT_PUBLISHED_PORT:-18883}:1883"
     volumes:

@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      APP_MODE: rtu
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+    devices:
+      - "${MODBUS_DEVICE:-/dev/ttyUSB0}:${MODBUS_CONTAINER_DEVICE:-/dev/ttyUSB0}:rw"
+    group_add:
+      - "${MODBUS_GID:?Set MODBUS_GID to the Linux serial device group ID}"
