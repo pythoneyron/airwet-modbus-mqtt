@@ -2,6 +2,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from ipaddress import ip_address
 from pathlib import Path
 from threading import TIMEOUT_MAX
 from typing import Annotated, Literal, NoReturn
@@ -103,6 +104,24 @@ class MqttConfig(_ConfigModel):
     port: int = Field(ge=1, le=65535)
     topic: MqttTopic
 
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        if any(char.isspace() or char == "\x00" for char in value):
+            raise ValueError("must not contain whitespace or NUL")
+        try:
+            hostname = value.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("must be a valid IP address or hostname") from exc
+        try:
+            ip_address(value)
+        except ValueError:
+            if len(hostname.removesuffix(".")) > 253 or any(
+                not (char.isalnum() or char in ".-_") for char in hostname
+            ):
+                raise ValueError("must be a valid IP address or hostname") from None
+        return value
+
 
 @dataclass(frozen=True, slots=True)
 class ZoneConfig:
@@ -161,10 +180,6 @@ class _Zone(_ConfigModel):
 _ZONES: TypeAdapter[dict[str, _Zone]] = TypeAdapter(
     Annotated[dict[ZoneId, _Zone], Field(min_length=1)]
 )
-_TOPIC: TypeAdapter[str] = TypeAdapter(MqttTopic)
-_ZONE_ID: TypeAdapter[str] = TypeAdapter(ZoneId)
-_DEVICE: TypeAdapter[_Device] = TypeAdapter(_Device)
-_OBJECT: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
 
 
 class AppConfig(_ConfigModel):
@@ -197,44 +212,19 @@ class AppConfig(_ConfigModel):
         return tuple(zones)
 
 
-def _validated[T](adapter: TypeAdapter[T], value: object) -> T | None:
-    try:
-        return adapter.validate_python(value, strict=True)
-    except ValidationError:
-        return None
-
-
-def _children(value: object) -> dict[str, object]:
-    return _validated(_OBJECT, value) or {}
-
-
-def _cross_errors(data: object) -> list[str]:
-    """Check independent relationships even when a sibling field failed validation."""
-    root = _children(data)
-    topic = _validated(_TOPIC, _children(root.get("mqtt")).get("topic"))
+def _business_errors(config: AppConfig) -> list[str]:
+    """Check relationships between already validated zones and MQTT settings."""
     seen: dict[int, str] = {}
     errors: list[str] = []
-    for zone_id, value in _children(root.get("zones")).items():
-        zone_path = f"zones.{zone_id}"
-        valid_id = _validated(_ZONE_ID, zone_id)
-        if (
-            topic is not None
-            and valid_id is not None
-            and len(f"{topic}/{valid_id}".encode()) > 65535
-        ):
+    for zone in config.zones:
+        zone_path = f"zones.{zone.id}"
+        if len(f"{config.mqtt.topic}/{zone.id}".encode()) > 65535:
             errors.append(f"{zone_path} full MQTT topic exceeds 65535 UTF-8 bytes")
-        settings = _children(_children(value).get("settings"))
-        for device_id, raw_device in _children(settings.get("devs")).items():
-            device = _validated(_DEVICE, raw_device)
-            if device is None or device.addr is None:
-                continue
-            path = f"{zone_path}.settings.devs.{device_id}.addr"
-            if device.addr in seen:
-                errors.append(
-                    f"{path} duplicates Modbus address {device.addr} at {seen[device.addr]}"
-                )
+        for address in zone.sensor_addresses:
+            if address in seen:
+                errors.append(f"{zone_path} duplicates Modbus address {address} at {seen[address]}")
             else:
-                seen[device.addr] = path
+                seen[address] = zone_path
     return errors
 
 
@@ -272,9 +262,8 @@ def parse_config(data: object, *, env: Mapping[str, str] | None = None) -> AppCo
                 path = "MQTT_PORT"
             message = error["msg"].removeprefix("Value error, ")
             errors.append(f"{path} {message}")
-        errors.extend(_cross_errors(prepared))
     else:
-        errors = _cross_errors(prepared)
+        errors = _business_errors(config)
         if not errors:
             return config
     unique_errors = list(dict.fromkeys(errors))

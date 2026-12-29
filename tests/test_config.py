@@ -163,14 +163,77 @@ def test_invalid_mqtt(raw_config: dict[str, object], field: str, value: object) 
     assert _messages(exc.value)[0].startswith(f"mqtt.{field} ")
 
 
+@pytest.mark.parametrize("source", ["json", "env"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        "mqtt..local",
+        ".mqtt",
+        "a" * 64,
+        "a." * 127 + "a",
+        "\ud800",
+        "mqtt\x00.local",
+        "mqtt local",
+        "mqtt\t.local",
+        "mqtt\u00a0.local",
+        "mqtt.local ",
+        "http://mqtt.local",
+        "mqtt.local:1883",
+    ],
+)
+def test_invalid_mqtt_host(raw_config: dict[str, object], source: str, host: str) -> None:
+    env = {}
+    if source == "env":
+        env["MQTT_HOST"] = host
+    else:
+        cast(dict[str, object], raw_config["mqtt"])["host"] = host
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config, env=env)
+    messages = _messages(exc.value)
+    field = "MQTT_HOST" if source == "env" else "mqtt.host"
+    assert len(messages) == 1
+    assert messages[0].startswith(f"{field} ")
+
+
+@pytest.mark.parametrize("source", ["json", "env"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "mosquitto",
+        "mqtt_broker",
+        "mqtt-broker",
+        "127.0.0.1",
+        "::1",
+        "2001:db8::1",
+        "mqtt.example.com",
+        "mqtt.example.com.",
+        "münchen.example",
+        "a" * 63,
+    ],
+)
+def test_valid_mqtt_host(raw_config: dict[str, object], source: str, host: str) -> None:
+    env = {}
+    if source == "env":
+        env["MQTT_HOST"] = host
+    else:
+        cast(dict[str, object], raw_config["mqtt"])["host"] = host
+    with patch("socket.getaddrinfo", side_effect=AssertionError("DNS during validation")):
+        assert parse_config(raw_config, env=env).mqtt.host == host
+
+
 def test_full_topic_length(raw_config: dict[str, object]) -> None:
     mqtt = cast(dict[str, object], raw_config["mqtt"])
-    mqtt["topic"] = "a" * 65535
+    mqtt["topic"] = "я" * 32767
     mqtt["port"] = 0
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
+    assert _messages(exc.value) == ["mqtt.port Input should be greater than or equal to 1"]
+    mqtt["port"] = 1883
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
     assert _messages(exc.value) == [
-        "mqtt.port Input should be greater than or equal to 1",
         "zones.north full MQTT topic exceeds 65535 UTF-8 bytes",
         "zones.bedroom-2 full MQTT topic exceeds 65535 UTF-8 bytes",
     ]
@@ -241,7 +304,7 @@ def test_invalid_sensor_address(
 
 @pytest.mark.parametrize(
     ("address", "conflict"),
-    [(6, f"{_ZONE}.devs.sensor-a.addr"), (2, "zones.north.settings.devs.sensor-north.addr")],
+    [(6, "zones.bedroom-2"), (2, "zones.north")],
 )
 def test_duplicate_addresses(
     raw_config: dict[str, object], zone_settings: dict[str, object], address: int, conflict: str
@@ -253,7 +316,26 @@ def test_duplicate_addresses(
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
     assert _messages(exc.value) == [
-        f"{_ZONE}.devs.sensor-b.addr duplicates Modbus address {address} at {conflict}"
+        f"zones.bedroom-2 duplicates Modbus address {address} at {conflict}"
+    ]
+
+
+def test_collects_business_errors(
+    raw_config: dict[str, object], zone_settings: dict[str, object]
+) -> None:
+    cast(dict[str, object], raw_config["mqtt"])["topic"] = "a" * 65535
+    zone_settings["devs"] = {
+        "sensor-a": {"type": "s", "addr": 6},
+        "sensor-b": {"type": "s", "addr": 2},
+        "sensor-c": {"type": "s", "addr": 6},
+    }
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
+    assert _messages(exc.value) == [
+        "zones.north full MQTT topic exceeds 65535 UTF-8 bytes",
+        "zones.bedroom-2 full MQTT topic exceeds 65535 UTF-8 bytes",
+        "zones.bedroom-2 duplicates Modbus address 2 at zones.north",
+        "zones.bedroom-2 duplicates Modbus address 6 at zones.bedroom-2",
     ]
 
 
@@ -347,8 +429,6 @@ def test_collects_zone_errors_without_cascading(
         f"{_ZONE}.hum Input should be a valid dictionary",
         f"{_ZONE}.devs.bad-type.type Field required",
         f"{_ZONE}.devs.bad-address.addr Input should be greater than or equal to 1",
-        f"{_ZONE}.devs.duplicate.addr duplicates Modbus address 2 "
-        "at zones.north.settings.devs.sensor-north.addr",
     ]
 
 
