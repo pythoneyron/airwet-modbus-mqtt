@@ -51,26 +51,21 @@ def aggregate_readings(
     if NO_CONNECTION in errors.values():
         return None, None, errors
 
-    humidity = None
+    zone_humidity = None
     if len(humidities) == len(zone.sensor_addresses):
-        humidity = max(humidities, default=None)
-    return humidity, min(temperatures, default=None), errors
+        zone_humidity = max(humidities, default=None)
+    return zone_humidity, min(temperatures, default=None), errors
 
 
-def calculate_humidity_request(
-    zone: ZoneConfig,
-    humidity: int | None,
-    previous_state: bool | None,
-    hysteresis: int,
-) -> tuple[bool, bool | None]:
-    """Return the current request and the hysteresis state for the next cycle."""
-    if not zone.enabled or humidity is None:
-        return False, None
-
-    request = humidity < zone.target
-    if previous_state is False:
-        request = request and humidity <= zone.target - hysteresis
-    return request, request
+def _needs_humidification(
+    humidity: int, *, target: int, hysteresis: int, previous_request: bool | None
+) -> bool:
+    """Apply hysteresis to an enabled zone with valid humidity."""
+    if humidity >= target:
+        return False
+    if previous_request is False:
+        return humidity <= target - hysteresis
+    return True
 
 
 def process_zone(
@@ -81,12 +76,25 @@ def process_zone(
 ) -> ZoneResult:
     """Process a single zone for one polling cycle."""
     humidity, temperature, errors = aggregate_readings(zone, readings)
-    previous_request = previous_state.humidity_request if previous_state is not None else None
-    if previous_state is not None and previous_state.temperature_errors.difference(errors):
-        previous_request = None
+    if not zone.enabled or humidity is None:
+        return ZoneResult(
+            humidity, temperature, humidity_request=False, next_state=None, errors=errors
+        )
 
-    request, next_request = calculate_humidity_request(zone, humidity, previous_request, hysteresis)
-    # With valid humidity, the remaining sensor errors can only be temperature errors.
-    # A disabled zone or invalid humidity already resets the entire control history.
-    next_state = ZoneState(next_request, frozenset(errors)) if next_request is not None else None
-    return ZoneResult(humidity, temperature, request, next_state, errors)
+    # With valid humidity, only temperature errors can remain.
+    previous_request = None
+    if previous_state is not None:
+        recovered_sensors = previous_state.temperature_error_addresses - errors.keys()
+        if not recovered_sensors:
+            previous_request = previous_state.humidity_request
+
+    request = _needs_humidification(
+        humidity,
+        target=zone.target,
+        hysteresis=hysteresis,
+        previous_request=previous_request,
+    )
+    next_state = ZoneState(humidity_request=request, temperature_error_addresses=frozenset(errors))
+    return ZoneResult(
+        humidity, temperature, humidity_request=request, next_state=next_state, errors=errors
+    )

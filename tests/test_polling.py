@@ -5,7 +5,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 
 from airwet.models import SensorReading, ZoneConfig
-from airwet.polling import StopFlag, poll_once, run_processing_loop
+from airwet.polling import StopFlag, poll_once, run_polling_loop
 
 NORTH = ZoneConfig("north", 1, "Север", False, 48, (2,))
 EAST = ZoneConfig("east", 2, "Восток", True, 48, (6, 5))
@@ -31,33 +31,32 @@ def test_polling_is_sequential_and_publishes_each_completed_zone() -> None:
     ]
 
 
-def test_loop_keeps_separate_history_and_uses_configured_gap_and_interval() -> None:
+def test_per_zone_hysteresis_and_poll_interval() -> None:
     reader = MagicMock()
     publisher = MagicMock()
     stop = Event()
     # At 46% the two enabled zones have different requests because only west reached 48%.
-    samples = [
-        (30, 30, 30, 30, 30, 48),
-        (30, 46, 30, 30, 30, 46),
-        (30, 46, 30, 30, 30, 45),
-    ]
+    zone_peaks = [(30, 48), (46, 46), (46, 45)]
     reader.read_sensor.side_effect = [
-        SensorReading(registers=(humidity, 220)) for cycle in samples for humidity in cycle
+        SensorReading(registers=(humidity, 220))
+        for east, west in zone_peaks
+        for humidity in (30, east, 30, 30, 30, west)
     ]
 
     def wait(seconds: float) -> bool:
         assert seconds == 0.375
-        if reader.begin_cycle.call_count == len(samples):
+        if reader.begin_cycle.call_count == len(zone_peaks):
             stop.set()
         return stop.is_set()
 
     with patch.object(stop, "wait", side_effect=wait):
-        run_processing_loop(SETTINGS, reader, publisher, stop)
-    requests = [
-        (c.args[0].id, c.args[1].humidity_request) for c in publisher.publish.call_args_list
-    ]
-    assert [request for zone, request in requests if zone == "east"] == [True, True, True]
-    assert [request for zone, request in requests if zone == "west"] == [False, False, True]
+        run_polling_loop(SETTINGS, reader, publisher, stop)
+    requests: dict[str, list[bool]] = {zone.id: [] for zone in SETTINGS.zones}
+    for publication in publisher.publish.call_args_list:
+        zone, result = publication.args
+        requests[zone.id].append(result.humidity_request)
+    assert requests["east"] == [True, True, True]
+    assert requests["west"] == [False, False, True]
 
 
 def test_shutdown_mid_zone_skips_partial_result() -> None:

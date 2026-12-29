@@ -9,8 +9,8 @@ ZONE = ZoneConfig("west", 7, "Запад", True, 48, (6, 5))
 OFFLINE = SensorReading(error=128)
 
 
-def reading(humidity: int, temperature: int = 220) -> SensorReading:
-    return SensorReading(registers=(humidity, temperature))
+def reading(humidity: int, raw_temperature: int = 220) -> SensorReading:
+    return SensorReading(registers=(humidity, raw_temperature))
 
 
 @pytest.mark.parametrize(
@@ -60,7 +60,7 @@ def test_request_switches_at_both_thresholds() -> None:
         state = result.next_state
 
 
-def test_zero_gap_does_not_restart_at_the_target() -> None:
+def test_zero_hysteresis_keeps_request_off_at_target() -> None:
     at_target = process_zone(ZONE, {6: reading(48), 5: reading(30)}, ZoneState(False), 0)
     assert at_target.humidity_request is False
     below = process_zone(ZONE, {6: reading(47), 5: reading(30)}, at_target.next_state, 0)

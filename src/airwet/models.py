@@ -33,7 +33,7 @@ class ZoneState:
     """History of an enabled zone with valid humidity from the previous cycle."""
 
     humidity_request: bool
-    temperature_errors: frozenset[str] = frozenset()
+    temperature_error_addresses: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

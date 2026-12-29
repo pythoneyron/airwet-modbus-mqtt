@@ -169,7 +169,7 @@ class _Zone(_ConfigModel):
     settings: _ZoneSettings
 
 
-_ZONES: TypeAdapter[dict[str, _Zone]] = TypeAdapter(
+_ZONES_ADAPTER: TypeAdapter[dict[str, _Zone]] = TypeAdapter(
     Annotated[dict[ZoneId, _Zone], Field(min_length=1)]
 )
 
@@ -190,9 +190,9 @@ class AppConfig(_ConfigModel):
     @classmethod
     def normalize_zones(cls, value: object) -> tuple[ZoneConfig, ...]:
         zones = []
-        for zone_id, zone in _ZONES.validate_python(value, strict=True).items():
+        for zone_id, zone in _ZONES_ADAPTER.validate_python(value, strict=True).items():
             settings = zone.settings
-            humidity = next(iter(settings.hum.values()))
+            humidity_settings = next(iter(settings.hum.values()))
             addresses = tuple(
                 device.addr for device in settings.devs.values() if device.addr is not None
             )
@@ -201,17 +201,17 @@ class AppConfig(_ConfigModel):
                     id=zone_id,
                     num=settings.num,
                     name=settings.name,
-                    enabled=humidity.active,
-                    target=humidity.set,
+                    enabled=humidity_settings.active,
+                    target=humidity_settings.set,
                     sensor_addresses=addresses,
                 )
             )
         return tuple(zones)
 
 
-def _business_errors(config: AppConfig) -> list[str]:
+def _check_config_consistency(config: AppConfig) -> list[str]:
     """Check relationships between already validated settings."""
-    seen: dict[int, str] = {}
+    zone_path_by_address: dict[int, str] = {}
     errors: list[str] = []
     if config.mode == "rtu" and config.modbus.bytesize != 8:
         errors.append("modbus.dataBits must be 8 in RTU mode")
@@ -220,10 +220,13 @@ def _business_errors(config: AppConfig) -> list[str]:
         if len(f"{config.mqtt.topic}/{zone.id}".encode()) > 65535:
             errors.append(f"{zone_path} full MQTT topic exceeds 65535 UTF-8 bytes")
         for address in zone.sensor_addresses:
-            if address in seen:
-                errors.append(f"{zone_path} duplicates Modbus address {address} at {seen[address]}")
+            first_zone_path = zone_path_by_address.get(address)
+            if first_zone_path is not None:
+                errors.append(
+                    f"{zone_path} duplicates Modbus address {address} at {first_zone_path}"
+                )
             else:
-                seen[address] = zone_path
+                zone_path_by_address[address] = zone_path
     return errors
 
 
@@ -245,26 +248,32 @@ def _apply_environment(data: object, env: Mapping[str, str]) -> object:
     return result
 
 
+def _format_validation_errors(exc: ValidationError, env: Mapping[str, str]) -> list[str]:
+    messages = []
+    for error in exc.errors(include_url=False, include_input=False, include_context=False):
+        path = ".".join(str(part) for part in error["loc"] if part != "[key]") or "$"
+        if path == "mqtt.host" and "MQTT_HOST" in env:
+            path = "MQTT_HOST"
+        elif path == "mqtt.port" and "MQTT_PORT" in env:
+            path = "MQTT_PORT"
+        message = error["msg"].removeprefix("Value error, ")
+        messages.append(f"{path} {message}")
+    return messages
+
+
 def parse_config(data: object, *, env: Mapping[str, str] | None = None) -> AppConfig:
-    """Validate decoded JSON with environment overrides and independent relationships."""
+    """Apply environment overrides, validate the input and check related settings."""
     environment = {} if env is None else env
     prepared = _apply_environment(data, environment)
-    errors: list[str] = []
     try:
         config = AppConfig.model_validate(prepared)
     except ValidationError as exc:
-        for error in exc.errors(include_url=False, include_input=False, include_context=False):
-            path = ".".join(str(part) for part in error["loc"] if part != "[key]") or "$"
-            if path == "mqtt.host" and "MQTT_HOST" in environment:
-                path = "MQTT_HOST"
-            elif path == "mqtt.port" and "MQTT_PORT" in environment:
-                path = "MQTT_PORT"
-            message = error["msg"].removeprefix("Value error, ")
-            errors.append(f"{path} {message}")
+        errors = _format_validation_errors(exc, environment)
     else:
-        errors = _business_errors(config)
+        errors = _check_config_consistency(config)
         if not errors:
             return config
+
     unique_errors = list(dict.fromkeys(errors))
     count = len(unique_errors)
     label = "error" if count == 1 else "errors"

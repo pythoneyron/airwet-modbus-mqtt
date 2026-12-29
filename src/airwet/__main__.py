@@ -6,7 +6,7 @@ from airwet.config import ConfigError, load_config
 from airwet.demo import DemoReader
 from airwet.modbus import ModbusReader
 from airwet.mqtt import MqttPublisher
-from airwet.polling import StopFlag, run_processing_loop
+from airwet.polling import StopFlag, run_polling_loop
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def main() -> int:
         except (RuntimeError, OSError) as exc:
             logger.error("MQTT initialization failed: %s", exc)
             return 1
-        run_processing_loop(config, reader, publisher, stop_event)
+        run_polling_loop(config, reader, publisher, stop_event)
     finally:
         try:
             reader.close()

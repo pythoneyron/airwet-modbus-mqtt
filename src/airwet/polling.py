@@ -56,7 +56,7 @@ def poll_once(
     config: PollingSettings,
     reader: SensorReader,
     publisher: ZonePublisher,
-    states: dict[str, ZoneState | None],
+    zone_states: dict[str, ZoneState | None],
     stop_event: StopSignal,
 ) -> None:
     """Read each zone sequentially and publish its complete current state."""
@@ -76,23 +76,23 @@ def poll_once(
         result = process_zone(
             zone=zone,
             readings=readings,
-            previous_state=states.get(zone.id),
+            previous_state=zone_states.get(zone.id),
             hysteresis=config.hysteresis,
         )
-        states[zone.id] = result.next_state
+        zone_states[zone.id] = result.next_state
         publisher.publish(zone, result)
 
 
-def run_processing_loop(
+def run_polling_loop(
     config: PollingSettings,
     reader: SensorReader,
     publisher: ZonePublisher,
     stop_event: StopSignal,
 ) -> None:
     """Poll immediately, then wait between complete cycles until stopped."""
-    states: dict[str, ZoneState | None] = {}
+    zone_states: dict[str, ZoneState | None] = {}
     while not stop_event.is_set():
-        poll_once(config, reader, publisher, states, stop_event)
+        poll_once(config, reader, publisher, zone_states, stop_event)
         if stop_event.is_set():
             break
         stop_event.wait(config.poll_interval_seconds)
