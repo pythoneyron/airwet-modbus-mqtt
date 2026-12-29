@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 from airwet.config import load_config
 from airwet.demo import DemoReader
-from airwet.models import SensorReading, ZoneResult
+from airwet.models import SensorReading, ZoneResult, ZoneState
 from airwet.polling import poll_once
 
 
@@ -48,14 +48,14 @@ def test_demo_zone_processing() -> None:
         (32, 24.0, True, {"6": 129}),
         (32, 22.0, True, {}),
     ]
-    states: dict[str, bool | None] = {}
+    states: dict[str, ZoneState | None] = {}
     for step, snapshot in enumerate(expected, start=1):
         publisher.reset_mock()
         poll_once(config, reader, publisher, states, Event())
         assert publisher.publish.call_count == 2
         first, second = [call.args for call in publisher.publish.call_args_list]
         assert (first[0].id, second[0].id) == ("236", "237")
-        assert first[1] == ZoneResult(40, 23.0, False, False, {})
+        assert first[1] == ZoneResult(40, 23.0, False, ZoneState(False), {})
         result = second[1]
         actual = result.humidity, result.temperature, result.humidity_request, result.errors
         assert actual == snapshot, f"demo step {step}"

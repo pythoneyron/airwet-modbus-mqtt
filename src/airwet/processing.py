@@ -1,6 +1,13 @@
 from collections.abc import Mapping
 
-from airwet.models import INVALID_DATA, NO_CONNECTION, SensorReading, ZoneConfig, ZoneResult
+from airwet.models import (
+    INVALID_DATA,
+    NO_CONNECTION,
+    SensorReading,
+    ZoneConfig,
+    ZoneResult,
+    ZoneState,
+)
 
 
 def decode_registers(registers: tuple[int, int]) -> tuple[int | None, float | None]:
@@ -69,10 +76,17 @@ def calculate_humidity_request(
 def process_zone(
     zone: ZoneConfig,
     readings: Mapping[int, SensorReading],
-    previous_state: bool | None,
+    previous_state: ZoneState | None,
     hysteresis: int,
 ) -> ZoneResult:
     """Process a single zone for one polling cycle."""
     humidity, temperature, errors = aggregate_readings(zone, readings)
-    request, next_state = calculate_humidity_request(zone, humidity, previous_state, hysteresis)
+    previous_request = previous_state.humidity_request if previous_state is not None else None
+    if previous_state is not None and previous_state.temperature_errors.difference(errors):
+        previous_request = None
+
+    request, next_request = calculate_humidity_request(zone, humidity, previous_request, hysteresis)
+    # With valid humidity, the remaining sensor errors can only be temperature errors.
+    # A disabled zone or invalid humidity already resets the entire control history.
+    next_state = ZoneState(next_request, frozenset(errors)) if next_request is not None else None
     return ZoneResult(humidity, temperature, request, next_state, errors)

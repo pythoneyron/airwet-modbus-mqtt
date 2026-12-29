@@ -3,7 +3,7 @@ from types import MappingProxyType
 
 import pytest
 
-from airwet.models import SensorReading, ZoneConfig, ZoneResult
+from airwet.models import SensorReading, ZoneConfig, ZoneResult, ZoneState
 from airwet.processing import (
     calculate_humidity_request,
     decode_registers,
@@ -54,7 +54,7 @@ def test_aggregate_zone_readings(zone: ZoneConfig, addresses: tuple[int, ...]) -
     result = process_zone(
         replace(zone, sensor_addresses=addresses), MappingProxyType(readings), None, 5
     )
-    assert result == ZoneResult(32, 0.0, True, True, {})
+    assert result == ZoneResult(32, 0.0, True, ZoneState(True), {})
 
 
 @pytest.mark.parametrize(
@@ -103,12 +103,14 @@ def test_aggregate_zone_readings(zone: ZoneConfig, addresses: tuple[int, ...]) -
         ),
         pytest.param(
             {6: SensorReading(registers=(42, 900)), 5: SensorReading(registers=(32, 240))},
-            ZoneResult(42, 24.0, False, False, {"6": 129}),
+            ZoneResult(42, 24.0, False, ZoneState(False, frozenset({"6"})), {"6": 129}),
             id="invalid-temperature",
         ),
         pytest.param(
             {6: SensorReading(registers=(30, 900)), 5: SensorReading(registers=(32, 851))},
-            ZoneResult(32, None, True, True, {"6": 129, "5": 129}),
+            ZoneResult(
+                32, None, True, ZoneState(True, frozenset({"6", "5"})), {"6": 129, "5": 129}
+            ),
             id="all-temperatures-invalid",
         ),
     ],
@@ -116,7 +118,7 @@ def test_aggregate_zone_readings(zone: ZoneConfig, addresses: tuple[int, ...]) -
 def test_sensor_errors(
     zone: ZoneConfig, readings: dict[int, SensorReading], expected: ZoneResult
 ) -> None:
-    assert process_zone(zone, readings, True, 5) == expected
+    assert process_zone(zone, readings, ZoneState(True), 5) == expected
 
 
 @pytest.mark.parametrize(
@@ -160,34 +162,128 @@ def test_control_sequence(zone: ZoneConfig) -> None:
         (SensorReading(registers=(32, 220)), False, False, None),
         (SensorReading(registers=(32, 220)), True, True, True),
     ]
-    state: bool | None = None
+    state: ZoneState | None = None
     for cycle, (reading, enabled, request, next_state) in enumerate(steps, start=1):
         readings = {6: reading, 5: SensorReading(registers=(28, 240))}
         result = process_zone(replace(zone, enabled=enabled), readings, state, 5)
-        assert (result.humidity_request, result.next_state) == (request, next_state), cycle
+        expected_state = ZoneState(next_state) if next_state is not None else None
+        assert (result.humidity_request, result.next_state) == (request, expected_state), cycle
         state = result.next_state
 
 
-@pytest.mark.parametrize("state", [True, False])
-def test_temperature_error_preserves_history(zone: ZoneConfig, state: bool) -> None:
-    readings = {6: SensorReading(registers=(32, 851)), 5: SensorReading(registers=(28, 240))}
-    failed = process_zone(zone, readings, state, 5)
-    assert failed == ZoneResult(32, 24.0, state, state, {"6": 129})
+@pytest.mark.parametrize(
+    ("initial_humidity", "initial_request", "recovered_humidity", "recovered_request"),
+    [
+        (35, False, 32, True),
+        (32, True, 32, True),
+        (35, False, 35, False),
+        (32, True, 36, False),
+    ],
+)
+def test_temperature_error_preserves_history_until_recovery(
+    zone: ZoneConfig,
+    initial_humidity: int,
+    initial_request: bool,
+    recovered_humidity: int,
+    recovered_request: bool,
+) -> None:
+    steps = [
+        (initial_humidity, 220, 22.0, initial_request, {}),
+        (32, 900, 24.0, initial_request, {"6": 129}),
+        (32, 900, 24.0, initial_request, {"6": 129}),
+        (recovered_humidity, 220, 22.0, recovered_request, {}),
+        (34, 220, 22.0, recovered_request, {}),
+        (35, 220, 22.0, False, {}),
+        (32, 220, 22.0, False, {}),
+        (30, 220, 22.0, True, {}),
+    ]
+    state: ZoneState | None = None
+    for cycle, (humidity, raw_temperature, temperature, request, errors) in enumerate(steps, 1):
+        readings = {
+            6: SensorReading(registers=(humidity, raw_temperature)),
+            5: SensorReading(registers=(28, 240)),
+        }
+        result = process_zone(zone, readings, state, 5)
+        assert result == ZoneResult(
+            humidity, temperature, request, ZoneState(request, frozenset(errors)), errors
+        ), cycle
+        state = result.next_state
 
-    readings[6] = SensorReading(registers=(32, 220))
-    recovered = process_zone(zone, readings, failed.next_state, 5)
-    assert recovered == ZoneResult(32, 22.0, state, state, {})
+
+@pytest.mark.parametrize(
+    ("initial_temperature_5", "initial_temperature", "initial_errors"),
+    [(900, None, {"6": 129, "5": 129}), (240, 24.0, {"6": 129})],
+)
+def test_temperature_recovery_detected_per_sensor(
+    zone: ZoneConfig,
+    initial_temperature_5: int,
+    initial_temperature: float | None,
+    initial_errors: dict[str, int],
+) -> None:
+    steps = [
+        (32, 900, initial_temperature_5, initial_temperature, False, initial_errors),
+        (32, 220, 900, 22.0, True, {"5": 129}),
+        (35, 220, 900, 22.0, False, {"5": 129}),
+        (32, 220, 900, 22.0, False, {"5": 129}),
+        (32, 220, 240, 22.0, True, {}),
+    ]
+    state: ZoneState | None = ZoneState(False)
+    for cycle, (humidity, temperature_6, temperature_5, temperature, request, errors) in enumerate(
+        steps, 1
+    ):
+        readings = {
+            6: SensorReading(registers=(humidity, temperature_6)),
+            5: SensorReading(registers=(28, temperature_5)),
+        }
+        result = process_zone(zone, readings, state, 5)
+        assert result == ZoneResult(
+            humidity, temperature, request, ZoneState(request, frozenset(errors)), errors
+        ), cycle
+        state = result.next_state
+
+
+@pytest.mark.parametrize(
+    ("recovery_registers", "expected"),
+    [
+        (((32, 220), (0, 240)), ZoneResult(None, 22.0, False, None, {"5": 129})),
+        (
+            ((32, 900), (28, 240)),
+            ZoneResult(32, 24.0, True, ZoneState(True, frozenset({"6"})), {"6": 129}),
+        ),
+    ],
+)
+def test_humidity_error_takes_priority_over_temperature_recovery(
+    zone: ZoneConfig,
+    recovery_registers: tuple[tuple[int, int], tuple[int, int]],
+    expected: ZoneResult,
+) -> None:
+    steps = [
+        (
+            (32, 900),
+            (28, 240),
+            ZoneResult(32, 24.0, False, ZoneState(False, frozenset({"6"})), {"6": 129}),
+        ),
+        ((32, 900), (0, 240), ZoneResult(None, 24.0, False, None, {"6": 129, "5": 129})),
+        (*recovery_registers, expected),
+        ((32, 220), (28, 240), ZoneResult(32, 22.0, True, ZoneState(True), {})),
+    ]
+    state: ZoneState | None = ZoneState(False)
+    for registers_6, registers_5, expected_result in steps:
+        readings = {6: SensorReading(registers_6), 5: SensorReading(registers_5)}
+        result = process_zone(zone, readings, state, 5)
+        assert result == expected_result
+        state = result.next_state
 
 
 def test_disabled_zone_calculates_readings_and_errors(zone: ZoneConfig) -> None:
     readings = {6: SensorReading(registers=(32, 851)), 5: SensorReading(registers=(28, 240))}
-    result = process_zone(replace(zone, enabled=False), readings, True, 5)
+    result = process_zone(replace(zone, enabled=False), readings, ZoneState(True), 5)
     assert result == ZoneResult(32, 24.0, False, None, {"6": 129})
 
 
 def test_errors_belong_to_current_cycle(zone: ZoneConfig) -> None:
     readings = {6: SensorReading(error=128), 5: SensorReading(error=129)}
-    failed = process_zone(zone, readings, True, 5)
+    failed = process_zone(zone, readings, ZoneState(True), 5)
     readings[6] = SensorReading(registers=(32, 220))
     partial = process_zone(zone, readings, failed.next_state, 5)
     readings[5] = SensorReading(registers=(28, 240))
@@ -195,5 +291,5 @@ def test_errors_belong_to_current_cycle(zone: ZoneConfig) -> None:
 
     assert failed == ZoneResult(None, None, False, None, {"6": 128, "5": 129})
     assert partial == ZoneResult(None, 22.0, False, None, {"5": 129})
-    assert recovered == ZoneResult(32, 22.0, True, True, {})
+    assert recovered == ZoneResult(32, 22.0, True, ZoneState(True), {})
     assert process_zone(zone, readings, recovered.next_state, 5).errors is not recovered.errors

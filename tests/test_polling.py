@@ -11,7 +11,7 @@ import pytest
 
 from airwet.__main__ import main
 from airwet.config import AppConfig, ConfigError, parse_config
-from airwet.models import SensorReading, ZoneConfig, ZoneResult
+from airwet.models import SensorReading, ZoneConfig, ZoneResult, ZoneState
 from airwet.mqtt import MqttPublisher
 from airwet.polling import StopFlag, poll_once, run_processing_loop
 
@@ -28,7 +28,7 @@ def test_poll_once_reads_and_publishes_zones_in_order(config: AppConfig) -> None
         SensorReading(error=128),
         SensorReading(registers=(0, 240)),
     ]
-    states: dict[str, bool | None] = {zone.id: True for zone in config.zones}
+    states: dict[str, ZoneState | None] = {zone.id: ZoneState(True) for zone in config.zones}
 
     def check_state(zone: ZoneConfig, result: ZoneResult) -> None:
         assert states[zone.id] is result.next_state
@@ -67,7 +67,7 @@ def test_third_zone_uses_all_sensors_and_configured_thresholds(
     readings = dict.fromkeys((2, 5, 11, 12), normal)
     reader = MagicMock()
     reader.read_sensor.side_effect = readings.__getitem__
-    states: dict[str, bool | None] = {}
+    states: dict[str, ZoneState | None] = {}
 
     # Sensor 13 supplies both extremes, then fails together with sensor 12.
     steps = [
@@ -148,10 +148,19 @@ def test_loop_preserves_independent_states_while_mqtt_is_offline(
     reader = MagicMock()
     reader.read_sensor.side_effect = [
         SensorReading(registers=(35, 220)),
-        SensorReading(registers=(30, 220)),
+        SensorReading(registers=(35, 220)),
+        SensorReading(registers=(28, 240)),
+        SensorReading(registers=(32, 220)),
+        SensorReading(registers=(32, 900)),
+        SensorReading(registers=(28, 240)),
+        SensorReading(registers=(32, 220)),
+        SensorReading(registers=(32, 900)),
         SensorReading(registers=(28, 240)),
         SensorReading(registers=(32, 220)),
         SensorReading(registers=(32, 220)),
+        SensorReading(registers=(28, 240)),
+        SensorReading(registers=(32, 220)),
+        SensorReading(registers=(34, 220)),
         SensorReading(registers=(28, 240)),
     ]
     stop_event = Event()
@@ -165,10 +174,11 @@ def test_loop_preserves_independent_states_while_mqtt_is_offline(
         publisher.start()
 
         def wait(_interval: float) -> bool:
-            if reader.begin_cycle.call_count == 1:
-                assert reader.read_sensor.call_count == 3
+            completed = reader.begin_cycle.call_count
+            if completed <= 4:
                 client.publish.assert_not_called()
-                client.is_connected.return_value = True
+                if completed == 4:
+                    client.is_connected.return_value = True
             else:
                 stop_event.set()
             return stop_event.is_set()
@@ -177,17 +187,18 @@ def test_loop_preserves_independent_states_while_mqtt_is_offline(
             run_processing_loop(config, reader, publisher, stop_event)
         publisher.close()
 
-        assert wait_mock.call_args_list == [call(0.375)] * 2
-        assert reader.begin_cycle.call_count == 2
-        assert reader.read_sensor.call_args_list == [call(2), call(6), call(5)] * 2
+        assert wait_mock.call_args_list == [call(0.375)] * 5
+        assert reader.begin_cycle.call_count == 5
+        assert reader.read_sensor.call_args_list == [call(2), call(6), call(5)] * 5
         assert client.publish.call_count == 2
         first, second = [json.loads(c.args[1]) for c in client.publish.call_args_list]
         assert (first["id"], first["humidity"], first["humidity_request"]) == ("north", 32, False)
         assert (second["id"], second["humidity"], second["humidity_request"]) == (
             "bedroom-2",
-            32,
+            34,
             True,
         )
+        assert first["errors"] == second["errors"] == {}
 
 
 def test_already_stopped_does_not_begin_cycle(config: AppConfig) -> None:
@@ -227,7 +238,7 @@ def test_shutdown_during_begin_cycle(config: AppConfig) -> None:
     io = MagicMock()
     stop_event = Event()
     io.reader.begin_cycle.side_effect = stop_event.set
-    states: dict[str, bool | None] = {}
+    states: dict[str, ZoneState | None] = {}
     poll_once(config, io.reader, io.publisher, states, stop_event)
     assert io.mock_calls == [call.reader.begin_cycle()]
     assert states == {}

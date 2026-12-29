@@ -29,9 +29,17 @@ class SensorReading:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneState:
+    """History of an enabled zone with valid humidity from the previous cycle."""
+
+    humidity_request: bool
+    temperature_errors: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class ZoneResult:
     humidity: int | None
     temperature: float | None
     humidity_request: bool
-    next_state: bool | None
+    next_state: ZoneState | None
     errors: dict[str, int]

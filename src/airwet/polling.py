@@ -1,7 +1,7 @@
 from time import monotonic, sleep
 from typing import Protocol
 
-from airwet.models import SensorReading, ZoneConfig, ZoneResult
+from airwet.models import SensorReading, ZoneConfig, ZoneResult, ZoneState
 from airwet.processing import process_zone
 
 
@@ -56,7 +56,7 @@ def poll_once(
     config: PollingSettings,
     reader: SensorReader,
     publisher: ZonePublisher,
-    states: dict[str, bool | None],
+    states: dict[str, ZoneState | None],
     stop_event: StopSignal,
 ) -> None:
     """Read each zone sequentially and publish its complete current state."""
@@ -90,7 +90,7 @@ def run_processing_loop(
     stop_event: StopSignal,
 ) -> None:
     """Poll immediately, then wait between complete cycles until stopped."""
-    states: dict[str, bool | None] = {}
+    states: dict[str, ZoneState | None] = {}
     while not stop_event.is_set():
         poll_once(config, reader, publisher, states, stop_event)
         if stop_event.is_set():

@@ -11,7 +11,7 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 
 from airwet.config import MqttConfig
-from airwet.models import ZoneConfig, ZoneResult
+from airwet.models import ZoneConfig, ZoneResult, ZoneState
 from airwet.mqtt import MqttPublisher, build_payload
 
 _CONFIG = MqttConfig(host="broker.test", port=1884, topic="custom/zones")
@@ -38,7 +38,7 @@ def publisher(client_factory: MagicMock) -> MqttPublisher:
 
 @pytest.fixture
 def result() -> ZoneResult:
-    return ZoneResult(32, 22.0, True, True, {})
+    return ZoneResult(32, 22.0, True, ZoneState(True), {})
 
 
 def _connect(client: MagicMock, reason: str = "Success") -> None:
@@ -84,9 +84,10 @@ def test_client_settings(publisher: MqttPublisher, client_factory: MagicMock) ->
 @pytest.mark.parametrize(
     ("enabled", "result"),
     [
-        (True, ZoneResult(32, 22.0, True, True, {})),
+        (True, ZoneResult(32, 22.0, True, ZoneState(True), {})),
         (False, ZoneResult(None, None, False, None, {"6": 128, "5": 129})),
         (True, ZoneResult(None, 0.0, False, None, {"6": 129})),
+        (True, ZoneResult(32, 24.0, False, ZoneState(False, frozenset({"6"})), {"6": 129})),
     ],
 )
 def test_publish_serializes_payload(
@@ -135,7 +136,7 @@ def test_startup_offline_skips_messages_and_recovers(
 
     client.is_connected.return_value = True
     _connect(client)
-    current = ZoneResult(39, 24.0, False, False, {})
+    current = ZoneResult(39, 24.0, False, ZoneState(False), {})
     publisher.publish(_ZONE, current)
     client.publish.assert_called_once()
     assert json.loads(client.publish.call_args.args[1]) == build_payload(_ZONE, current)
@@ -163,7 +164,7 @@ def test_reconnection_logs_state_changes(
 
     client.is_connected.return_value = True
     _connect(client)
-    current = ZoneResult(35, 22.0, False, False, {})
+    current = ZoneResult(35, 22.0, False, ZoneState(False), {})
     publisher.publish(_ZONE, current)
     assert client.publish.call_count == 2
     assert json.loads(client.publish.call_args.args[1]) == build_payload(_ZONE, current)
@@ -228,7 +229,7 @@ def test_publish_failure(
     client.publish.return_value.rc = rc
     publisher.publish(_ZONE, result)
     assert len([r for r in caplog.records if r.levelno == level]) == 2
-    assert result == ZoneResult(32, 22.0, True, True, {})
+    assert result == ZoneResult(32, 22.0, True, ZoneState(True), {})
     client.publish.return_value.wait_for_publish.assert_not_called()
 
 
