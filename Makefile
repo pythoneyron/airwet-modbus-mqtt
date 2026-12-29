@@ -7,7 +7,7 @@ help:
 	@printf '%s\n' \
 		'make help         Show available commands' \
 		'make build        Build application and test images' \
-		'make up           Build and start services' \
+		'make up           Build and start services (set APP_MODE)' \
 		'make demo         Build and start app in demo mode and Mosquitto' \
 		'make subscribe    Subscribe to zone MQTT topics' \
 		'make down         Stop and remove services' \
@@ -25,10 +25,10 @@ build:
 	$(COMPOSE) --profile test build app test
 
 up:
-	$(COMPOSE) up -d --build
+	$(COMPOSE) up -d --build --wait
 
 demo:
-	APP_MODE=demo $(COMPOSE) up -d --build app mosquitto
+	APP_MODE=demo $(COMPOSE) up -d --build --wait app mosquitto
 
 subscribe:
 	$(COMPOSE) exec mosquitto mosquitto_sub -t 'airwet/zones/+' -q 1 -v

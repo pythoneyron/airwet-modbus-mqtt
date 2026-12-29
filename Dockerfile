@@ -26,7 +26,7 @@ FROM build AS development
 
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-install-project
 
-COPY README.md ./
+COPY README.md input.example.json ./
 COPY src/ src/
 COPY tests/ tests/
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked

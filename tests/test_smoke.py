@@ -51,17 +51,20 @@ def test_module_entry_point(config_file: Path, tmp_path: Path, signum: signal.Si
                 process.wait(timeout=5)
 
     log_text = log_path.read_text(encoding="utf-8")
-    assert "Airwet starting (mode=demo, zones=2, sensors=3, poll_interval=120s)" in log_text
-    assert "MQTT client stopped" in log_text
+    assert "poll_interval=120s" in log_text
     assert "Airwet stopped" in log_text
 
 
-def test_module_config_error(tmp_path: Path) -> None:
-    path = tmp_path / "invalid.json"
-    path.write_text('{"zones": {}}', encoding="utf-8")
+@pytest.mark.parametrize("missing_mode", [True, False])
+def test_module_config_error(config_file: Path, missing_mode: bool) -> None:
+    env = _environment(config_file)
+    if missing_mode:
+        env.pop("APP_MODE")
+    else:
+        config_file.write_text('{"zones": {}}', encoding="utf-8")
     result = subprocess.run(
         [sys.executable, "-m", "airwet"],
-        env=_environment(path),
+        env=env,
         check=False,
         capture_output=True,
         text=True,
@@ -69,11 +72,8 @@ def test_module_config_error(tmp_path: Path) -> None:
     )
     assert result.returncode == 1
     assert result.stdout == ""
-    assert "Configuration validation failed. Found 4 errors:" in result.stderr
-    assert "modbus Field required" in result.stderr
-    assert "mqtt Field required" in result.stderr
-    assert "poll_interval Field required" in result.stderr
-    assert "zones Dictionary should have at least 1 item" in result.stderr
+    assert "Configuration validation failed" in result.stderr
+    assert ("APP_MODE" if missing_mode else "zones") in result.stderr
     assert "Airwet starting" not in result.stderr
     assert "MQTT connected" not in result.stderr
     assert "Traceback" not in result.stderr

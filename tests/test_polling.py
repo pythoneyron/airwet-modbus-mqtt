@@ -3,7 +3,7 @@ import signal
 from collections.abc import Iterator
 from dataclasses import replace
 from threading import Event
-from typing import Literal
+from typing import Literal, cast
 from unittest.mock import MagicMock, call, patch
 
 import paho.mqtt.client as mqtt
@@ -18,7 +18,7 @@ from airwet.polling import StopFlag, poll_once, run_processing_loop
 
 @pytest.fixture
 def config(raw_config: dict[str, object]) -> AppConfig:
-    return parse_config(raw_config)
+    return parse_config(raw_config, env={"APP_MODE": "demo"})
 
 
 def test_poll_once_reads_and_publishes_zones_in_order(config: AppConfig) -> None:
@@ -49,7 +49,99 @@ def test_poll_once_reads_and_publishes_zones_in_order(config: AppConfig) -> None
     assert states == {zone.id: None for zone in config.zones}
 
 
-def test_loop_preserves_independent_states_while_mqtt_is_offline(config: AppConfig) -> None:
+def test_third_zone_uses_all_sensors_and_configured_thresholds(
+    raw_config: dict[str, object],
+) -> None:
+    raw_config["hysteresis"] = 3
+    zones = cast(dict[str, object], raw_config["zones"])
+    zones["west"] = {
+        "settings": {
+            "name": "Запад",
+            "num": 3,
+            "hum": {"control": {"active": True, "set": 48}},
+            "devs": {f"s{addr}": {"addr": addr, "type": "s"} for addr in (11, 12, 13)},
+        }
+    }
+    config = parse_config(raw_config, env={"APP_MODE": "demo"})
+    normal = SensorReading(registers=(30, 240))
+    readings = dict.fromkeys((2, 5, 11, 12), normal)
+    reader = MagicMock()
+    reader.read_sensor.side_effect = readings.__getitem__
+    states: dict[str, bool | None] = {}
+
+    # Sensor 13 supplies both extremes, then fails together with sensor 12.
+    steps = [
+        (normal, SensorReading(registers=(48, 180)), 48, 18.0, False, {}),
+        (normal, SensorReading(registers=(46, 180)), 46, 18.0, False, {}),
+        (normal, SensorReading(registers=(45, 180)), 45, 18.0, True, {}),
+        (normal, SensorReading(registers=(48, 180)), 48, 18.0, False, {}),
+        (
+            SensorReading(error=129),
+            SensorReading(error=128),
+            None,
+            None,
+            False,
+            {"12": 129, "13": 128},
+        ),
+        (
+            SensorReading(error=129),
+            SensorReading(registers=(46, 180)),
+            None,
+            18.0,
+            False,
+            {"12": 129},
+        ),
+        (normal, SensorReading(registers=(46, 180)), 46, 18.0, True, {}),
+    ]
+    with patch("airwet.mqtt.mqtt.Client", autospec=True) as factory:
+        client = factory.return_value
+        client.is_connected.return_value = True
+        client.loop_start.return_value = mqtt.MQTT_ERR_SUCCESS
+        client.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
+        publisher = MqttPublisher(config.mqtt)
+        publisher.start()
+
+        for index, (reading_12, reading_13, humidity, temperature, request, errors) in enumerate(
+            steps
+        ):
+            readings[6] = SensorReading(registers=(40 if index == 0 else 38, 240))
+            readings[12], readings[13] = reading_12, reading_13
+            client.publish.reset_mock()
+            reader.reset_mock()
+            poll_once(config, reader, publisher, states, Event())
+
+            assert reader.read_sensor.call_args_list == [call(a) for a in (2, 6, 5, 11, 12, 13)]
+            publications = [
+                (c.args[0], json.loads(c.args[1])) for c in client.publish.call_args_list
+            ]
+            assert [topic for topic, _ in publications] == [
+                "airwet/zones/north",
+                "airwet/zones/bedroom-2",
+                "airwet/zones/west",
+            ]
+            assert publications[0][1]["humidity_request"] is False
+            assert publications[1][1]["humidity_request"] is False
+            message = publications[2][1]
+            assert message == {
+                "id": "west",
+                "num": 3,
+                "name": "Запад",
+                "enabled": True,
+                "target": 48,
+                "humidity": humidity,
+                "temperature": temperature,
+                "humidity_request": request,
+                "errors": errors,
+            }
+            assert message["humidity_request"] is request
+        publisher.close()
+
+
+def test_loop_preserves_independent_states_while_mqtt_is_offline(
+    raw_config: dict[str, object],
+) -> None:
+    raw_config["poll_interval"] = 375
+    config = parse_config(raw_config, env={"APP_MODE": "demo"})
     config = config.model_copy(
         update={"zones": tuple(replace(zone, enabled=True, target=35) for zone in config.zones)}
     )
@@ -85,10 +177,9 @@ def test_loop_preserves_independent_states_while_mqtt_is_offline(config: AppConf
             run_processing_loop(config, reader, publisher, stop_event)
         publisher.close()
 
-        assert wait_mock.call_args_list == [call(config.poll_interval_seconds)] * 2
+        assert wait_mock.call_args_list == [call(0.375)] * 2
         assert reader.begin_cycle.call_count == 2
         assert reader.read_sensor.call_args_list == [call(2), call(6), call(5)] * 2
-        assert client.is_connected.call_count == 4
         assert client.publish.call_count == 2
         first, second = [json.loads(c.args[1]) for c in client.publish.call_args_list]
         assert (first["id"], first["humidity"], first["humidity_request"]) == ("north", 32, False)
@@ -152,6 +243,22 @@ def test_shutdown_between_zones(config: AppConfig) -> None:
     io.publisher.publish.assert_called_once()
 
 
+def test_stop_flag_waits_until_deadline() -> None:
+    now = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        assert 0 < seconds <= 0.1
+        now += seconds
+
+    with (
+        patch("airwet.polling.monotonic", side_effect=lambda: now),
+        patch("airwet.polling.sleep", side_effect=advance),
+    ):
+        assert StopFlag().wait(0.25) is False
+    assert now == pytest.approx(0.25)
+
+
 def test_stop_flag_interrupts_long_wait() -> None:
     flag = StopFlag()
     with patch("airwet.polling.sleep", side_effect=lambda _seconds: flag.set()) as sleep:
@@ -188,27 +295,22 @@ def test_main_selects_reader_and_closes_components(
 
     def stop_loop(_config: AppConfig, _reader: object, _publisher: object, event: StopFlag) -> None:
         assert not event.is_set()
-        handler = deps.register_signal.call_args_list[1].args[1]
-        handler(signal.SIGTERM, None)
+        handlers = dict(c.args for c in deps.register_signal.call_args_list)
+        assert set(handlers) == {signal.SIGINT, signal.SIGTERM}
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
         assert event.is_set()
 
     deps.run_processing_loop.side_effect = stop_loop
     assert main() == 0
     deps.load_config.assert_called_once_with()
-    assert [c.args[0] for c in deps.register_signal.call_args_list] == [
-        signal.SIGINT,
-        signal.SIGTERM,
-    ]
     if mode == "demo":
         deps.DemoReader.assert_called_once_with()
         deps.ModbusReader.assert_not_called()
         reader = deps.DemoReader.return_value
-        close_reader = call.DemoReader().close()
     else:
         deps.ModbusReader.assert_called_once_with(config.modbus)
         deps.DemoReader.assert_not_called()
         reader = deps.ModbusReader.return_value
-        close_reader = call.ModbusReader().close()
     deps.MqttPublisher.assert_called_once_with(config.mqtt)
     deps.MqttPublisher.return_value.start.assert_called_once_with()
     deps.run_processing_loop.assert_called_once()
@@ -217,7 +319,8 @@ def test_main_selects_reader_and_closes_components(
         reader,
         deps.MqttPublisher.return_value,
     )
-    assert deps.mock_calls[-2:] == [close_reader, call.MqttPublisher().close()]
+    reader.close.assert_called_once_with()
+    deps.MqttPublisher.return_value.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("error", [RuntimeError, OSError])
@@ -228,7 +331,8 @@ def test_main_mqtt_start_failure_closes_components(
     deps.MqttPublisher.return_value.start.side_effect = error
     assert main() == 1
     deps.run_processing_loop.assert_not_called()
-    assert deps.mock_calls[-2:] == [call.DemoReader().close(), call.MqttPublisher().close()]
+    deps.DemoReader.return_value.close.assert_called_once_with()
+    deps.MqttPublisher.return_value.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(

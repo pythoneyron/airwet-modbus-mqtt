@@ -61,41 +61,10 @@ def _disconnect(client: MagicMock, reason: str = "Unspecified error") -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("enabled", "result", "measurements"),
-    [
-        (
-            True,
-            ZoneResult(32, 22.0, True, True, {}),
-            {"humidity": 32, "temperature": 22.0, "humidity_request": True, "errors": {}},
-        ),
-        (
-            False,
-            ZoneResult(None, None, False, None, {"6": 128, "5": 129}),
-            {
-                "humidity": None,
-                "temperature": None,
-                "humidity_request": False,
-                "errors": {"6": 128, "5": 129},
-            },
-        ),
-        (
-            True,
-            ZoneResult(None, 0.0, False, None, {"6": 129}),
-            {"humidity": None, "temperature": 0.0, "humidity_request": False, "errors": {"6": 129}},
-        ),
-    ],
-)
-def test_build_payload(enabled: bool, result: ZoneResult, measurements: dict[str, object]) -> None:
-    payload = build_payload(replace(_ZONE, enabled=enabled), result)
-    assert payload == {
-        "id": "237",
-        "num": 2,
-        "name": "Детская и Спальня",
-        "enabled": enabled,
-        "target": 35,
-        **measurements,
-    }
+def test_payload_copies_errors() -> None:
+    result = ZoneResult(None, None, False, None, {"6": 128, "5": 129})
+    payload = build_payload(_ZONE, result)
+    assert payload["errors"] == result.errors
     assert payload["errors"] is not result.errors
 
 
@@ -113,25 +82,37 @@ def test_client_settings(publisher: MqttPublisher, client_factory: MagicMock) ->
 
 
 @pytest.mark.parametrize(
-    "result",
-    [ZoneResult(32, 22.0, True, True, {}), ZoneResult(None, None, False, None, {"6": 128})],
+    ("enabled", "result"),
+    [
+        (True, ZoneResult(32, 22.0, True, True, {})),
+        (False, ZoneResult(None, None, False, None, {"6": 128, "5": 129})),
+        (True, ZoneResult(None, 0.0, False, None, {"6": 129})),
+    ],
 )
 def test_publish_serializes_payload(
-    publisher: MqttPublisher, client_factory: MagicMock, result: ZoneResult
+    publisher: MqttPublisher, client_factory: MagicMock, enabled: bool, result: ZoneResult
 ) -> None:
     client = client_factory.return_value
     client.is_connected.return_value = True
-    publisher.publish(_ZONE, result)
+    publisher.publish(replace(_ZONE, enabled=enabled, target=48), result)
     args, kwargs = client.publish.call_args
     topic, payload = args
     assert topic == "custom/zones/237"
     assert kwargs == {"qos": 1, "retain": False}
-    assert json.loads(payload) == build_payload(_ZONE, result)
-    assert "Детская и Спальня" in payload
-    if result.humidity is None:
-        assert '"humidity": null' in payload
-        assert '"temperature": null' in payload
-    client.is_connected.assert_called_once_with()
+    message = json.loads(payload)
+    assert message == {
+        "id": "237",
+        "num": 2,
+        "name": "Детская и Спальня",
+        "enabled": enabled,
+        "target": 48,
+        "humidity": result.humidity,
+        "temperature": result.temperature,
+        "humidity_request": result.humidity_request,
+        "errors": result.errors,
+    }
+    assert message["enabled"] is enabled
+    assert message["humidity_request"] is result.humidity_request
     client.publish.return_value.wait_for_publish.assert_not_called()
 
 

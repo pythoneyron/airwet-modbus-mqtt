@@ -178,7 +178,7 @@ class AppConfig(_ConfigModel):
     mqtt: MqttConfig
     poll_interval_ms: Milliseconds = Field(alias="poll_interval")
     hysteresis: int = Field(default=5, ge=0)
-    mode: Literal["demo", "rtu"] = Field(default="demo", alias="APP_MODE")
+    mode: Literal["demo", "rtu"] = Field(alias="APP_MODE")
     zones: tuple[ZoneConfig, ...]
 
     @property
@@ -225,7 +225,7 @@ def _apply_environment(data: object, env: Mapping[str, str]) -> object:
     if not isinstance(data, dict):
         return data
     result = dict(data)
-    result["APP_MODE"] = env.get("APP_MODE", "demo")
+    result["APP_MODE"] = env.get("APP_MODE")
     if isinstance(mqtt := result.get("mqtt"), dict):
         mqtt = dict(mqtt)
         if "MQTT_HOST" in env:
@@ -290,20 +290,4 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
         ) from exc
     except (ValueError, RecursionError) as exc:
         raise ConfigError(f"{path}: invalid JSON ({exc})") from exc
-    config = parse_config(data, env=environment)
-    if "APP_MODE" not in environment:
-        example_path = Path("input.example.json")
-        # Compose forwards the host file name because the mount target can be identical.
-        custom_file = (
-            path.absolute() != example_path.absolute()
-            or Path(environment.get("CONFIG_FILE", str(example_path))) != example_path
-        )
-        custom_broker = (
-            config.mqtt.host != "mosquitto"
-            or config.mqtt.port != 1883
-            or "MQTT_HOST" in environment
-            or "MQTT_PORT" in environment
-        )
-        if custom_file or custom_broker:
-            raise ConfigError("Set APP_MODE=demo or APP_MODE=rtu for custom configurations")
-    return config
+    return parse_config(data, env=environment)

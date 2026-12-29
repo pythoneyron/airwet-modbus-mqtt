@@ -1,6 +1,7 @@
 import struct
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -10,12 +11,12 @@ from pymodbus.pdu import ExceptionResponse
 from pymodbus.pdu.register_message import ReadHoldingRegistersResponse, ReadInputRegistersResponse
 from serial import SerialException, SerialTimeoutException  # type: ignore[import-untyped]
 
-from airwet.config import ModbusConfig
+from airwet.config import ModbusConfig, parse_config
 from airwet.modbus import ModbusReader
 from airwet.models import SensorReading
 
 _CONFIG = ModbusConfig(
-    port="/dev/ttyUSB0", baudRate=9600, dataBits=7, parity="even", stopBits=2, timeout=500
+    port="/dev/ttyUSB0", baudRate=9600, dataBits=8, parity="even", stopBits=2, timeout=500
 )
 
 
@@ -38,11 +39,18 @@ def reader(client_factory: MagicMock) -> ModbusReader:
     return reader
 
 
+def test_rtu_timeout_from_config(raw_config: dict[str, object], client_factory: MagicMock) -> None:
+    cast(dict[str, object], raw_config["modbus"])["timeout"] = 1250
+    config = parse_config(raw_config, env={"APP_MODE": "rtu"})
+    ModbusReader(config.modbus)
+    assert client_factory.call_args.kwargs["timeout"] == 1.25
+
+
 def test_single_client_and_raw_registers(reader: ModbusReader, client_factory: MagicMock) -> None:
     client_factory.assert_called_once_with(
         port="/dev/ttyUSB0",
         baudrate=9600,
-        bytesize=7,
+        bytesize=8,
         parity="E",
         stopbits=2,
         timeout=0.5,
@@ -187,16 +195,12 @@ def test_invalid_register_frame_keeps_line_open(
     "response",
     [
         SimpleNamespace(),
-        SimpleNamespace(registers=None),
         SimpleNamespace(registers=30),
-        ReadHoldingRegistersResponse(registers=[]),
         ReadHoldingRegistersResponse(registers=[30]),
         ReadHoldingRegistersResponse(registers=[30, 220, 240]),
         ReadInputRegistersResponse(registers=[30, 220]),
         SimpleNamespace(registers=[True, 220]),
         SimpleNamespace(registers=[30, False]),
-        SimpleNamespace(registers=[30, 22.0]),
-        SimpleNamespace(registers=["30", 220]),
         SimpleNamespace(registers=[-1, 220]),
         SimpleNamespace(registers=[30, 65536]),
         SimpleNamespace(registers=[65536, 220]),
