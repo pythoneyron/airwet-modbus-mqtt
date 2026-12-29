@@ -5,6 +5,7 @@ import pytest
 from pymodbus.exceptions import ModbusIOException
 from pymodbus.pdu import ExceptionResponse
 from pymodbus.pdu.register_message import ReadHoldingRegistersResponse
+from serial import SerialTimeoutException  # type: ignore[import-untyped]
 
 from airwet.config import ModbusConfig
 from airwet.modbus import ModbusReader
@@ -19,6 +20,7 @@ LINE = ModbusConfig(
 def factory() -> Iterator[MagicMock]:
     with patch("airwet.modbus.ModbusSerialClient", autospec=True) as constructor:
         client = constructor.return_value
+        client.socket = MagicMock()
         client.connected = False
         client.is_socket_open.return_value = False
         client.connect.return_value = True
@@ -35,7 +37,9 @@ def factory() -> Iterator[MagicMock]:
     ],
 )
 def test_serial_settings(factory: MagicMock, line: ModbusConfig) -> None:
-    ModbusReader(line)
+    reader = ModbusReader(line)
+    reader.begin_cycle()
+    assert factory.return_value.socket.write_timeout == line.timeout_seconds
     factory.assert_called_once_with(
         port=line.port,
         baudrate=line.baudrate,
@@ -76,7 +80,7 @@ def test_broken_port_is_retried_next_cycle(factory: MagicMock) -> None:
     reader.begin_cycle()
     client.is_socket_open.return_value = True
     client.read_holding_registers.side_effect = [
-        OSError,
+        SerialTimeoutException,
         ReadHoldingRegistersResponse(registers=[40, 210]),
     ]
     assert reader.read_sensor(6) == SensorReading(error=128)

@@ -130,6 +130,7 @@ class _Humidity(_ConfigModel):
 
 
 class _Device(_ConfigModel):
+    # The address validator reads the previously validated type from info.data.
     type: NonBlank
     addr: Address | None = Field(default=None, validate_default=True)
 
@@ -197,7 +198,12 @@ class AppConfig(_ConfigModel):
             )
             zones.append(
                 ZoneConfig(
-                    zone_id, settings.num, settings.name, humidity.active, humidity.set, addresses
+                    id=zone_id,
+                    num=settings.num,
+                    name=settings.name,
+                    enabled=humidity.active,
+                    target=humidity.set,
+                    sensor_addresses=addresses,
                 )
             )
         return tuple(zones)
@@ -266,6 +272,16 @@ def parse_config(data: object, *, env: Mapping[str, str] | None = None) -> AppCo
     raise ConfigError(f"Configuration validation failed. Found {count} {label}:\n\n{details}")
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # A repeated device key would silently remove a sensor before model validation.
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
 def _reject_constant(value: str) -> NoReturn:
     raise ValueError(f"invalid JSON constant {value}")
 
@@ -281,7 +297,11 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
     if "\x00" in str(path):
         raise ConfigError("CONFIG_PATH must be a valid file path")
     try:
-        data: object = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+        data: object = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
     except UnicodeDecodeError as exc:
         raise ConfigError(f"{path} must be encoded as UTF-8") from exc
     except OSError as exc:

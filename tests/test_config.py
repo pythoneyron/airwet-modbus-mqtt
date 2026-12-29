@@ -56,6 +56,13 @@ def test_load_normalizes_settings_and_applies_overrides(
     assert config.hysteresis == 5
 
 
+def test_duplicate_device_key_is_rejected(data: dict[str, Any], tmp_path: Path) -> None:
+    path = tmp_path / "duplicate.json"
+    path.write_text(json.dumps(data).replace('"last":', '"first":'), encoding="utf-8")
+    with pytest.raises(ConfigError, match="duplicate key 'first'"):
+        load_config(path, env=RTU)
+
+
 def test_only_environment_can_select_source(data: dict[str, Any]) -> None:
     data["APP_MODE"] = "demo"
     with pytest.raises(ConfigError, match="APP_MODE"):
