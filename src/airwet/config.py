@@ -3,6 +3,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from threading import TIMEOUT_MAX
 from typing import Literal, NoReturn, cast
 
 _PARITY_CODES = {"none": "N", "even": "E", "odd": "O"}
@@ -49,152 +50,246 @@ class AppConfig:
     mode: Literal["demo", "rtu"]
 
 
-def _object(value: object, path: str) -> dict[str, object]:
+def _object(value: object, path: str, errors: list[str]) -> dict[str, object] | None:
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
-        raise ConfigError(f"{path} must be a JSON object with string keys")
+        errors.append(f"{path} must be a JSON object with string keys")
+        return None
     return cast(dict[str, object], value)
 
 
-def _string(value: object, path: str) -> str:
+def _string(value: object, path: str, errors: list[str]) -> str | None:
     if not isinstance(value, str) or not value.strip():
-        raise ConfigError(f"{path} must be a non-empty string")
+        errors.append(f"{path} must be a non-empty string")
+        return None
     return value
 
 
-def _integer(value: object, path: str, minimum: int = 1, maximum: int | None = None) -> int:
+def _integer(
+    value: object, path: str, errors: list[str], minimum: int = 1, maximum: int | None = None
+) -> int | None:
     if type(value) is int and value >= minimum and (maximum is None or value <= maximum):
         return value
     if maximum is not None:
-        raise ConfigError(f"{path} must be an integer between {minimum} and {maximum}")
-    description = "a positive integer" if minimum == 1 else "a non-negative integer"
-    raise ConfigError(f"{path} must be {description}")
+        errors.append(f"{path} must be an integer between {minimum} and {maximum}")
+    else:
+        description = "a positive integer" if minimum == 1 else "a non-negative integer"
+        errors.append(f"{path} must be {description}")
+    return None
 
 
-def _seconds(value: object, path: str) -> float:
-    milliseconds = _integer(value, path)
-    try:
-        return milliseconds / 1000
-    except OverflowError as exc:
-        raise ConfigError(f"{path} is too large to represent in seconds") from exc
+def _seconds(value: object, path: str, errors: list[str]) -> float | None:
+    # Event.wait() and POSIX PySerial's select() must fit Python's timeout range.
+    milliseconds = _integer(value, path, errors)
+    if milliseconds is None:
+        return None
+    maximum = int(TIMEOUT_MAX * 1000)
+    if milliseconds > maximum:
+        errors.append(f"{path} must not exceed {maximum} milliseconds")
+        return None
+    return milliseconds / 1000
 
 
-def _topic(value: object, path: str, *, segment: bool = False) -> str:
-    topic = _string(value, path)
+def _topic(value: object, path: str, errors: list[str], *, segment: bool = False) -> str | None:
+    topic = _string(value, path, errors)
+    if topic is None:
+        return None
     if any(char in topic for char in ("+", "#", "\x00")):
-        raise ConfigError(f"{path} must not contain MQTT wildcards or NUL")
+        errors.append(f"{path} must not contain MQTT wildcards or NUL")
+        return None
     if segment and "/" in topic:
-        raise ConfigError(f"{path} must be a single MQTT topic segment")
+        errors.append(f"{path} must be a single MQTT topic segment")
+        return None
     try:
         size = len(topic.encode())
-    except UnicodeEncodeError as exc:
-        raise ConfigError(f"{path} must be valid UTF-8") from exc
+    except UnicodeEncodeError:
+        errors.append(f"{path} must be valid UTF-8")
+        return None
     if size > 65535:
-        raise ConfigError(f"{path} exceeds the MQTT topic limit of 65535 UTF-8 bytes")
+        errors.append(f"{path} exceeds the MQTT topic limit of 65535 UTF-8 bytes")
+        return None
     return topic
 
 
-def _parse_modbus(value: object) -> ModbusConfig:
-    data = _object(value, "modbus")
-    port = _string(data.get("port"), "modbus.port")
-    baudrate = _integer(data.get("baudRate"), "modbus.baudRate")
-    bytesize = _integer(data.get("dataBits"), "modbus.dataBits", 5, 8)
-    parity = _string(data.get("parity"), "modbus.parity")
-    if parity not in _PARITY_CODES:
-        raise ConfigError("modbus.parity must be none, even or odd")
+def _parse_modbus(value: object, errors: list[str]) -> ModbusConfig | None:
+    data = _object(value, "modbus", errors)
+    if data is None:
+        return None
+    port = _string(data.get("port"), "modbus.port", errors)
+    baudrate = _integer(data.get("baudRate"), "modbus.baudRate", errors)
+    bytesize = _integer(data.get("dataBits"), "modbus.dataBits", errors, 5, 8)
+    parity = _string(data.get("parity"), "modbus.parity", errors)
+    if parity is not None and parity not in _PARITY_CODES:
+        errors.append("modbus.parity must be none, even or odd")
+        parity = None
+    stopbits = _integer(data.get("stopBits"), "modbus.stopBits", errors, 1, 2)
+    timeout = _seconds(data.get("timeout"), "modbus.timeout", errors)
+    if (
+        port is None
+        or baudrate is None
+        or bytesize is None
+        or parity is None
+        or stopbits is None
+        or timeout is None
+    ):
+        return None
     return ModbusConfig(
         port=port,
         baudrate=baudrate,
         bytesize=bytesize,
         parity=_PARITY_CODES[parity],
-        stopbits=_integer(data.get("stopBits"), "modbus.stopBits", 1, 2),
-        timeout_seconds=_seconds(data.get("timeout"), "modbus.timeout"),
+        stopbits=stopbits,
+        timeout_seconds=timeout,
     )
 
 
-def _parse_mqtt(value: object, env: Mapping[str, str]) -> MqttConfig:
-    data = _object(value, "mqtt")
-    host_path = "mqtt.host (MQTT_HOST)" if "MQTT_HOST" in env else "mqtt.host"
-    host = _string(env.get("MQTT_HOST", data.get("host")), host_path)
-    port_value = data.get("port")
-    port_path = "mqtt.port"
+def _parse_mqtt(
+    value: object, env: Mapping[str, str], errors: list[str]
+) -> tuple[MqttConfig | None, str | None]:
+    # A valid base topic is needed for zone validation even if host or port fails.
+    data = _object(value, "mqtt", errors)
+    if data is None:
+        return None, None
+    host_path = "MQTT_HOST" if "MQTT_HOST" in env else "mqtt.host"
+    host = _string(env.get("MQTT_HOST", data.get("host")), host_path, errors)
     if "MQTT_PORT" in env:
-        port_path = "mqtt.port (MQTT_PORT)"
+        port_path = "MQTT_PORT"
         try:
-            port_value = int(env["MQTT_PORT"], 10)
-        except ValueError as exc:
-            raise ConfigError(f"{port_path} must be an integer between 1 and 65535") from exc
-    return MqttConfig(
-        host=host,
-        port=_integer(port_value, port_path, maximum=65535),
-        topic=_topic(data.get("topic"), "mqtt.topic"),
-    )
+            port_value: object = int(env["MQTT_PORT"], 10)
+        except ValueError:
+            port_value = env["MQTT_PORT"]
+    else:
+        port_path = "mqtt.port"
+        port_value = data.get("port")
+    port = _integer(port_value, port_path, errors, maximum=65535)
+    topic = _topic(data.get("topic"), "mqtt.topic", errors)
+    if host is None or port is None or topic is None:
+        return None, topic
+    return MqttConfig(host, port, topic), topic
 
 
-def _parse_zone(zone_id: str, value: object, seen: dict[int, str]) -> ZoneConfig:
-    path = f"zones.{zone_id}"
-    _topic(zone_id, path, segment=True)
-    zone = _object(value, path)
-    path += ".settings"
-    settings = _object(zone.get("settings"), path)
-    num = _integer(settings.get("num"), f"{path}.num")
-    name = _string(settings.get("name"), f"{path}.name")
-
-    humidity = _object(settings.get("hum"), f"{path}.hum")
+def _parse_humidity(
+    value: object, humidity_path: str, errors: list[str]
+) -> tuple[bool, int] | None:
+    humidity = _object(value, humidity_path, errors)
+    if humidity is None:
+        return None
     if len(humidity) != 1:
-        raise ConfigError(f"{path}.hum must contain exactly one humidity setting")
+        errors.append(f"{humidity_path} must contain exactly one humidity setting")
+        return None
     hum_id, hum_value = next(iter(humidity.items()))
-    hum_path = f"{path}.hum.{hum_id}"
-    hum = _object(hum_value, hum_path)
+    hum_path = f"{humidity_path}.{hum_id}"
+    hum = _object(hum_value, hum_path, errors)
+    if hum is None:
+        return None
     enabled = hum.get("active")
     if not isinstance(enabled, bool):
-        raise ConfigError(f"{hum_path}.active must be a boolean")
-    target = _integer(hum.get("set"), f"{hum_path}.set", 1, 99)
+        errors.append(f"{hum_path}.active must be a boolean")
+        enabled = None
+    target = _integer(hum.get("set"), f"{hum_path}.set", errors, 1, 99)
+    if enabled is None or target is None:
+        return None
+    return enabled, target
 
-    devices_path = f"{path}.devs"
-    devices = _object(settings.get("devs"), devices_path)
+
+def _parse_sensor_addresses(
+    value: object, devices_path: str, seen: dict[int, str], errors: list[str]
+) -> tuple[int, ...] | None:
+    devices = _object(value, devices_path, errors)
+    if devices is None:
+        return None
+    previous_errors = len(errors)
     addresses: list[int] = []
     for device_id, value in devices.items():
         device_path = f"{devices_path}.{device_id}"
-        device = _object(value, device_path)
-        if _string(device.get("type"), f"{device_path}.type") != "s":
+        device = _object(value, device_path, errors)
+        if device is None or _string(device.get("type"), f"{device_path}.type", errors) != "s":
             continue
         address_path = f"{device_path}.addr"
-        address = _integer(device.get("addr"), address_path, 1, 247)
+        address = _integer(device.get("addr"), address_path, errors, 1, 247)
+        if address is None:
+            continue
         if address in seen:
-            raise ConfigError(
-                f"{address_path} duplicates Modbus address {address} at {seen[address]}"
-            )
+            errors.append(f"{address_path} duplicates Modbus address {address} at {seen[address]}")
+            continue
         seen[address] = address_path
         addresses.append(address)
+    if len(errors) != previous_errors:
+        return None
     if not addresses:
-        raise ConfigError(f"{devices_path} must contain at least one sensor with type='s'")
+        errors.append(f"{devices_path} must contain at least one sensor with type='s'")
+        return None
+    return tuple(addresses)
 
-    return ZoneConfig(zone_id, num, name, enabled, target, tuple(addresses))
+
+def _parse_zone(
+    zone_id: str, value: object, topic: str | None, seen: dict[int, str], errors: list[str]
+) -> ZoneConfig | None:
+    zone_path = f"zones.{zone_id}"
+    valid_id = _topic(zone_id, zone_path, errors, segment=True)
+    if valid_id is not None and topic is not None and len(f"{topic}/{valid_id}".encode()) > 65535:
+        errors.append(f"{zone_path} full MQTT topic exceeds 65535 UTF-8 bytes")
+        valid_id = None
+
+    zone = _object(value, zone_path, errors)
+    if zone is None:
+        return None
+    settings_path = f"{zone_path}.settings"
+    settings = _object(zone.get("settings"), settings_path, errors)
+    if settings is None:
+        return None
+    num = _integer(settings.get("num"), f"{settings_path}.num", errors)
+    name = _string(settings.get("name"), f"{settings_path}.name", errors)
+    humidity = _parse_humidity(settings.get("hum"), f"{settings_path}.hum", errors)
+    addresses = _parse_sensor_addresses(settings.get("devs"), f"{settings_path}.devs", seen, errors)
+    if valid_id is None or num is None or name is None or humidity is None or addresses is None:
+        return None
+    enabled, target = humidity
+    return ZoneConfig(valid_id, num, name, enabled, target, addresses)
+
+
+def _raise_validation_errors(errors: list[str]) -> NoReturn:
+    unique_errors = list(dict.fromkeys(errors))
+    count = len(unique_errors)
+    label = "error" if count == 1 else "errors"
+    details = "\n".join(f"- {error}" for error in unique_errors)
+    raise ConfigError(f"Configuration validation failed. Found {count} {label}:\n\n{details}")
 
 
 def parse_config(data: object, *, env: Mapping[str, str] | None = None) -> AppConfig:
     """Validate and normalize decoded JSON, using only the supplied environment."""
     environment = {} if env is None else env
-    root = _object(data, "$")
-    modbus = _parse_modbus(root.get("modbus"))
-    mqtt = _parse_mqtt(root.get("mqtt"), environment)
-    interval = _seconds(root.get("poll_interval"), "poll_interval")
-    hysteresis = _integer(root.get("hysteresis", 5), "hysteresis", minimum=0)
-    mode = environment.get("APP_MODE", root.get("mode", "demo"))
-    if not isinstance(mode, str) or mode not in ("demo", "rtu"):
-        path = "APP_MODE" if "APP_MODE" in environment else "mode"
-        raise ConfigError(f"{path} must be demo or rtu")
+    errors: list[str] = []
+    root = _object(data, "$", errors)
+    if root is None:
+        _raise_validation_errors(errors)
+    modbus = _parse_modbus(root.get("modbus"), errors)
+    mqtt, topic = _parse_mqtt(root.get("mqtt"), environment, errors)
+    interval = _seconds(root.get("poll_interval"), "poll_interval", errors)
+    hysteresis = _integer(root.get("hysteresis", 5), "hysteresis", errors, minimum=0)
+    mode: Literal["demo", "rtu"] | None = None
+    match environment.get("APP_MODE", "demo"):
+        case "demo":
+            mode = "demo"
+        case "rtu":
+            mode = "rtu"
+        case _:
+            errors.append("APP_MODE must be demo or rtu")
 
-    zones_data = _object(root.get("zones"), "zones")
-    if not zones_data:
-        raise ConfigError("zones must be a non-empty object")
+    zones_data = _object(root.get("zones"), "zones", errors)
     seen: dict[int, str] = {}
     zones: list[ZoneConfig] = []
-    for zone_id, zone_value in zones_data.items():
-        zone = _parse_zone(zone_id, zone_value, seen)
-        if len(f"{mqtt.topic}/{zone.id}".encode()) > 65535:
-            raise ConfigError(f"zones.{zone.id} full MQTT topic exceeds 65535 UTF-8 bytes")
-        zones.append(zone)
+    if zones_data is not None:
+        if not zones_data:
+            errors.append("zones must be a non-empty object")
+        for zone_id, zone_value in zones_data.items():
+            zone = _parse_zone(zone_id, zone_value, topic, seen, errors)
+            if zone is not None:
+                zones.append(zone)
+
+    if errors:
+        _raise_validation_errors(errors)
+    assert modbus is not None and mqtt is not None and interval is not None
+    assert hysteresis is not None and mode is not None
 
     return AppConfig(
         modbus=modbus,
@@ -202,7 +297,7 @@ def parse_config(data: object, *, env: Mapping[str, str] | None = None) -> AppCo
         zones=tuple(zones),
         poll_interval_seconds=interval,
         hysteresis=hysteresis,
-        mode=cast(Literal["demo", "rtu"], mode),
+        mode=mode,
     )
 
 
@@ -214,7 +309,10 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
     """Read the selected configuration once and return validated settings."""
     environment = os.environ if env is None else env
     if path is None:
-        path = Path(_string(environment.get("CONFIG_PATH", "input.example.json"), "CONFIG_PATH"))
+        configured_path = environment.get("CONFIG_PATH", "input.example.json")
+        if not isinstance(configured_path, str) or not configured_path.strip():
+            raise ConfigError("CONFIG_PATH must be a non-empty string")
+        path = Path(configured_path)
     if "\x00" in str(path):
         raise ConfigError("CONFIG_PATH must be a valid file path")
     try:

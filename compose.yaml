@@ -12,7 +12,7 @@ services:
       MQTT_HOST:
       MQTT_PORT:
       CONFIG_PATH: ${CONFIG_PATH-/app/input.json}
-      APP_MODE:
+      APP_MODE: ${APP_MODE-demo}
     volumes:
       - type: bind
         source: ${CONFIG_FILE:-./input.example.json}

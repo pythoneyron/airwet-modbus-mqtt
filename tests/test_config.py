@@ -1,5 +1,6 @@
 from copy import deepcopy
 from pathlib import Path
+from threading import TIMEOUT_MAX
 from typing import cast
 from unittest.mock import patch
 
@@ -16,6 +17,10 @@ from airwet.config import (
 )
 
 _ZONE = "zones.bedroom-2.settings"
+
+
+def _messages(error: ConfigError) -> list[str]:
+    return [line.removeprefix("- ") for line in str(error).splitlines() if line.startswith("- ")]
 
 
 def test_load_config_normalizes_models(config_file: Path) -> None:
@@ -68,14 +73,13 @@ def test_parse_config_does_not_mutate_input(raw_config: dict[str, object]) -> No
         ("hysteresis", -1),
         ("hysteresis", False),
         ("zones", {}),
-        ("mode", "invalid"),
     ],
 )
 def test_invalid_general_config(raw_config: dict[str, object], field: str, value: object) -> None:
     raw_config[field] = value
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"{field} ")
+    assert _messages(exc.value)[0].startswith(f"{field} ")
 
 
 def test_invalid_root() -> None:
@@ -87,11 +91,13 @@ def test_missing_required_fields(
     raw_config: dict[str, object], zone_settings: dict[str, object]
 ) -> None:
     del zone_settings["name"]
-    with pytest.raises(ConfigError, match=r"zones\.bedroom-2\.settings\.name"):
-        parse_config(raw_config)
     del raw_config["modbus"]
-    with pytest.raises(ConfigError, match="^modbus "):
+    with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
+    assert _messages(exc.value) == [
+        "modbus must be a JSON object with string keys",
+        f"{_ZONE}.name must be a non-empty string",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -114,7 +120,7 @@ def test_invalid_modbus(raw_config: dict[str, object], field: str, value: object
     modbus[field] = value
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"modbus.{field} ")
+    assert _messages(exc.value)[0].startswith(f"modbus.{field} ")
 
 
 @pytest.mark.parametrize(
@@ -137,22 +143,28 @@ def test_invalid_mqtt(raw_config: dict[str, object], field: str, value: object) 
     mqtt[field] = value
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"mqtt.{field} ")
+    assert _messages(exc.value)[0].startswith(f"mqtt.{field} ")
 
 
 def test_full_topic_length(raw_config: dict[str, object]) -> None:
     mqtt = cast(dict[str, object], raw_config["mqtt"])
     mqtt["topic"] = "a" * 65535
-    with pytest.raises(ConfigError, match="full MQTT topic exceeds 65535"):
+    mqtt["port"] = 0
+    with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
+    assert _messages(exc.value) == [
+        "mqtt.port must be an integer between 1 and 65535",
+        "zones.north full MQTT topic exceeds 65535 UTF-8 bytes",
+        "zones.bedroom-2 full MQTT topic exceeds 65535 UTF-8 bytes",
+    ]
 
 
-@pytest.mark.parametrize("zone_id", ["", "a/b", "a+#"])
+@pytest.mark.parametrize("zone_id", ["", "a/b", "a+#", "\ud800"])
 def test_invalid_zone_id(
     raw_config: dict[str, object], zone_settings: dict[str, object], zone_id: str
 ) -> None:
     raw_config["zones"] = {zone_id: {"settings": zone_settings}}
-    with pytest.raises(ConfigError, match=r"^zones\."):
+    with pytest.raises(ConfigError, match=r"- zones\."):
         parse_config(raw_config)
 
 
@@ -174,7 +186,7 @@ def test_invalid_zone_settings(
     zone_settings[field] = value
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"{_ZONE}.{field} ")
+    assert _messages(exc.value)[0].startswith(f"{_ZONE}.{field} ")
 
 
 @pytest.mark.parametrize(
@@ -196,7 +208,7 @@ def test_invalid_humidity(
     zone_settings["hum"] = {"custom-humidity": setting}
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"{_ZONE}.hum.custom-humidity.{field} ")
+    assert _messages(exc.value)[0].startswith(f"{_ZONE}.hum.custom-humidity.{field} ")
 
 
 @pytest.mark.parametrize("address", [None, 0, 248, True, "6"])
@@ -206,7 +218,7 @@ def test_invalid_sensor_address(
     zone_settings["devs"] = {"sensor": {"type": "s", "addr": address}}
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert str(exc.value).startswith(f"{_ZONE}.devs.sensor.addr ")
+    assert _messages(exc.value)[0].startswith(f"{_ZONE}.devs.sensor.addr ")
 
 
 @pytest.mark.parametrize(
@@ -222,31 +234,134 @@ def test_duplicate_addresses(
     }
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config)
-    assert (
-        str(exc.value)
-        == f"{_ZONE}.devs.sensor-b.addr duplicates Modbus address {address} at {conflict}"
-    )
+    assert _messages(exc.value) == [
+        f"{_ZONE}.devs.sensor-b.addr duplicates Modbus address {address} at {conflict}"
+    ]
 
 
 def test_environment_precedence(raw_config: dict[str, object]) -> None:
-    raw_config["mode"] = "rtu"
-    assert parse_config(raw_config).mode == "rtu"
     raw_config["mqtt"] = {"host": "", "port": "invalid", "topic": "airwet/zones"}
     config = parse_config(
-        raw_config, env={"MQTT_HOST": "broker", "MQTT_PORT": "1884", "APP_MODE": "demo"}
+        raw_config, env={"MQTT_HOST": "broker", "MQTT_PORT": "1884", "APP_MODE": "rtu"}
     )
     assert config.mqtt == MqttConfig("broker", 1884, "airwet/zones")
-    assert config.mode == "demo"
+    assert config.mode == "rtu"
 
 
 @pytest.mark.parametrize(
-    ("name", "value"),
-    [("MQTT_HOST", " "), ("MQTT_PORT", "abc"), ("MQTT_PORT", "65536"), ("APP_MODE", "invalid")],
+    ("json_mode", "env", "expected"),
+    [
+        ("rtu", {}, "demo"),
+        ("invalid", {}, "demo"),
+        (None, {}, "demo"),
+        ("demo", {"APP_MODE": "rtu"}, "rtu"),
+        ("rtu", {"APP_MODE": "demo"}, "demo"),
+    ],
 )
-def test_invalid_environment(raw_config: dict[str, object], name: str, value: str) -> None:
+def test_mode_from_environment(
+    raw_config: dict[str, object], json_mode: object, env: dict[str, str], expected: str
+) -> None:
+    raw_config["mode"] = json_mode
+    assert parse_config(raw_config, env=env).mode == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "description"),
+    [
+        ("MQTT_HOST", " ", "a non-empty string"),
+        ("MQTT_PORT", "abc", "an integer between 1 and 65535"),
+        ("MQTT_PORT", "65536", "an integer between 1 and 65535"),
+        ("MQTT_PORT", "", "an integer between 1 and 65535"),
+        ("APP_MODE", "invalid", "demo or rtu"),
+        ("APP_MODE", "", "demo or rtu"),
+    ],
+)
+def test_invalid_environment(
+    raw_config: dict[str, object], name: str, value: str, description: str
+) -> None:
     with pytest.raises(ConfigError) as exc:
         parse_config(raw_config, env={name: value})
-    assert name in str(exc.value)
+    assert _messages(exc.value) == [f"{name} must be {description}"]
+
+
+def test_collects_independent_errors(
+    raw_config: dict[str, object], zone_settings: dict[str, object]
+) -> None:
+    cast(dict[str, object], raw_config["modbus"])["parity"] = "mark"
+    cast(dict[str, object], raw_config["mqtt"])["port"] = 65536
+    raw_config["poll_interval"] = 0
+    zones = cast(dict[str, dict[str, dict[str, object]]], raw_config["zones"])
+    zones["north"]["settings"]["devs"] = {"sensor-north": {"type": "s", "addr": 248}}
+    zone_settings["hum"] = {"custom-humidity": {"active": 1, "set": 100}}
+    original = deepcopy(raw_config)
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
+    assert str(exc.value).startswith("Configuration validation failed. Found 6 errors:\n\n")
+    assert _messages(exc.value) == [
+        "modbus.parity must be none, even or odd",
+        "mqtt.port must be an integer between 1 and 65535",
+        "poll_interval must be a positive integer",
+        "zones.north.settings.devs.sensor-north.addr must be an integer between 1 and 247",
+        f"{_ZONE}.hum.custom-humidity.active must be a boolean",
+        f"{_ZONE}.hum.custom-humidity.set must be an integer between 1 and 99",
+    ]
+    assert raw_config == original
+
+
+def test_collects_zone_errors_without_cascading(
+    raw_config: dict[str, object], zone_settings: dict[str, object]
+) -> None:
+    zone_settings.update(
+        num=0,
+        name="",
+        hum=None,
+        devs={
+            "bad-type": {},
+            "bad-address": {"type": "s", "addr": 0},
+            "duplicate": {"type": "s", "addr": 2},
+        },
+    )
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
+    assert _messages(exc.value) == [
+        f"{_ZONE}.num must be a positive integer",
+        f"{_ZONE}.name must be a non-empty string",
+        f"{_ZONE}.hum must be a JSON object with string keys",
+        f"{_ZONE}.devs.bad-type.type must be a non-empty string",
+        f"{_ZONE}.devs.bad-address.addr must be an integer between 1 and 247",
+        f"{_ZONE}.devs.duplicate.addr duplicates Modbus address 2 "
+        "at zones.north.settings.devs.sensor-north.addr",
+    ]
+
+
+@pytest.mark.parametrize("parent", [{}, {"settings": None}, []])
+def test_invalid_zone_parent_has_one_error(raw_config: dict[str, object], parent: object) -> None:
+    raw_config["zones"] = {"broken": parent}
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
+    path = "zones.broken" if isinstance(parent, list) else "zones.broken.settings"
+    assert _messages(exc.value) == [f"{path} must be a JSON object with string keys"]
+
+
+@pytest.mark.parametrize("milliseconds", [int(TIMEOUT_MAX * 1000) + 1, 10**17, 10**400])
+def test_excessive_intervals(raw_config: dict[str, object], milliseconds: int) -> None:
+    raw_config["poll_interval"] = milliseconds
+    cast(dict[str, object], raw_config["modbus"])["timeout"] = milliseconds
+    with pytest.raises(ConfigError) as exc:
+        parse_config(raw_config)
+    maximum = int(TIMEOUT_MAX * 1000)
+    assert _messages(exc.value) == [
+        f"modbus.timeout must not exceed {maximum} milliseconds",
+        f"poll_interval must not exceed {maximum} milliseconds",
+    ]
+
+
+def test_maximum_intervals(raw_config: dict[str, object]) -> None:
+    raw_config["poll_interval"] = maximum = int(TIMEOUT_MAX * 1000)
+    cast(dict[str, object], raw_config["modbus"])["timeout"] = maximum
+    config = parse_config(raw_config)
+    assert config.poll_interval_seconds == maximum / 1000 <= TIMEOUT_MAX
+    assert config.modbus.timeout_seconds == maximum / 1000 <= TIMEOUT_MAX
 
 
 def test_config_path(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
