@@ -50,8 +50,8 @@ def test_poll_once_reads_and_publishes_zones_in_order(config: AppConfig) -> None
 
 
 def test_loop_preserves_independent_states_while_mqtt_is_offline(config: AppConfig) -> None:
-    config = replace(
-        config, zones=tuple(replace(zone, enabled=True, target=35) for zone in config.zones)
+    config = config.model_copy(
+        update={"zones": tuple(replace(zone, enabled=True, target=35) for zone in config.zones)}
     )
     reader = MagicMock()
     reader.read_sensor.side_effect = [
@@ -175,7 +175,7 @@ def test_main_selects_reader_and_closes_components(
     config: AppConfig, app_dependencies: MagicMock, mode: Literal["demo", "rtu"]
 ) -> None:
     deps = app_dependencies
-    config = replace(config, mode=mode)
+    config = config.model_copy(update={"mode": mode})
     deps.load_config.return_value = config
 
     def stop_loop(_config: AppConfig, _reader: object, _publisher: object, event: Event) -> None:

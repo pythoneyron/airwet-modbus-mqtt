@@ -66,10 +66,10 @@ def test_module_config_error(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert "Configuration validation failed. Found 4 errors:" in result.stderr
-    assert "modbus must be a JSON object with string keys" in result.stderr
-    assert "mqtt must be a JSON object with string keys" in result.stderr
-    assert "poll_interval must be a positive integer" in result.stderr
-    assert "zones must be a non-empty object" in result.stderr
+    assert "modbus Field required" in result.stderr
+    assert "mqtt Field required" in result.stderr
+    assert "poll_interval Field required" in result.stderr
+    assert "zones Dictionary should have at least 1 item" in result.stderr
     assert "Airwet starting" not in result.stderr
     assert "MQTT connected" not in result.stderr
     assert "Traceback" not in result.stderr

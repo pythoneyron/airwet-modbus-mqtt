@@ -14,7 +14,7 @@ from airwet.config import MqttConfig, ZoneConfig
 from airwet.mqtt import MqttPublisher, build_payload
 from airwet.processing import ZoneResult
 
-_CONFIG = MqttConfig("broker.test", 1884, "custom/zones")
+_CONFIG = MqttConfig(host="broker.test", port=1884, topic="custom/zones")
 _ZONE = ZoneConfig("237", 2, "Детская и Спальня", True, 35, (6, 5))
 
 

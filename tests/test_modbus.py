@@ -14,7 +14,9 @@ from airwet.config import ModbusConfig
 from airwet.modbus import ModbusReader
 from airwet.processing import SensorReading
 
-_CONFIG = ModbusConfig("/dev/ttyUSB0", 9600, 7, "E", 2, 0.5)
+_CONFIG = ModbusConfig(
+    port="/dev/ttyUSB0", baudRate=9600, dataBits=7, parity="even", stopBits=2, timeout=500
+)
 
 
 @pytest.fixture
