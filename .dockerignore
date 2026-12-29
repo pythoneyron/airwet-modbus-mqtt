@@ -17,3 +17,4 @@ build/
 .env.*
 AIRWET_CONTEXT.md
 input.json
+config.json
