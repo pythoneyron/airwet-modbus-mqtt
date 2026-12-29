@@ -1,31 +1,6 @@
 from collections.abc import Mapping
-from dataclasses import dataclass
 
-from airwet.config import ZoneConfig
-
-NO_CONNECTION = 128
-INVALID_DATA = 129
-
-
-@dataclass(frozen=True, slots=True)
-class SensorReading:
-    registers: tuple[int, int] | None = None
-    error: int | None = None
-
-    def __post_init__(self) -> None:
-        if (self.registers is None) == (self.error is None):
-            raise ValueError("Exactly one of registers or error must be provided")
-        if self.error is not None and self.error not in (NO_CONNECTION, INVALID_DATA):
-            raise ValueError("Unknown sensor error code")
-
-
-@dataclass(frozen=True, slots=True)
-class ZoneResult:
-    humidity: int | None
-    temperature: float | None
-    humidity_request: bool
-    next_state: bool | None
-    errors: dict[str, int]
+from airwet.models import INVALID_DATA, NO_CONNECTION, SensorReading, ZoneConfig, ZoneResult
 
 
 def decode_registers(registers: tuple[int, int]) -> tuple[int | None, float | None]:

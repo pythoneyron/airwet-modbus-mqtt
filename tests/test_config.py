@@ -11,10 +11,10 @@ from pydantic import ValidationError
 from airwet.config import (
     ConfigError,
     MqttConfig,
-    ZoneConfig,
     load_config,
     parse_config,
 )
+from airwet.models import ZoneConfig
 
 _ZONE = "zones.bedroom-2.settings"
 
@@ -24,7 +24,7 @@ def _messages(error: ConfigError) -> list[str]:
 
 
 def test_load_config_normalizes_models(config_file: Path) -> None:
-    config = load_config(config_file, env={})
+    config = load_config(config_file, env={"APP_MODE": "demo"})
     modbus = config.modbus
     assert (modbus.port, modbus.baudrate, modbus.bytesize) == ("/dev/ttyUSB0", 19200, 8)
     assert (modbus.parity, modbus.stopbits, modbus.timeout_seconds) == ("N", 1, 0.5)
@@ -61,6 +61,13 @@ def test_modbus_normalization(
     config = parse_config(raw_config).modbus
     assert (config.port, config.baudrate, config.bytesize) == ("/dev/ttyUSB0", 19200, bytesize)
     assert (config.parity, config.stopbits, config.timeout_seconds) == (expected, 2, 1.0)
+
+
+@pytest.mark.parametrize("bytesize", [5, 6, 7])
+def test_rtu_requires_eight_data_bits(raw_config: dict[str, object], bytesize: int) -> None:
+    cast(dict[str, object], raw_config["modbus"])["dataBits"] = bytesize
+    with pytest.raises(ConfigError, match="modbus.dataBits must be 8 in RTU mode"):
+        parse_config(raw_config, env={"APP_MODE": "rtu"})
 
 
 def test_hysteresis(raw_config: dict[str, object]) -> None:
@@ -468,11 +475,45 @@ def test_maximum_intervals(raw_config: dict[str, object]) -> None:
 def test_config_path(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(config_file.parent)
     monkeypatch.setenv("CONFIG_PATH", "missing.json")
-    config_file.with_name("input.example.json").write_bytes(config_file.read_bytes())
+    example = config_file.with_name("input.example.json")
+    example.write_text(config_file.read_text().replace('"localhost"', '"mosquitto"'))
     assert load_config(env={}).mode == "demo"
+    assert load_config(env={"CONFIG_FILE": "./input.example.json"}).mode == "demo"
     assert load_config(env={"CONFIG_PATH": str(config_file), "APP_MODE": "rtu"}).mode == "rtu"
     with pytest.raises(ConfigError, match="CONFIG_PATH"):
         load_config(env={"CONFIG_PATH": ""})
+
+
+@pytest.mark.parametrize("mode", ["demo", "rtu"])
+def test_custom_config_requires_explicit_mode(config_file: Path, mode: str) -> None:
+    config_file.write_text(config_file.read_text().replace('"localhost"', '"mosquitto"'))
+    with pytest.raises(ConfigError, match="Set APP_MODE"):
+        load_config(config_file, env={})
+    assert load_config(config_file, env={"APP_MODE": mode}).mode == mode
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"CONFIG_FILE": "./input.json"}, {"MQTT_HOST": "broker"}, {"MQTT_PORT": "1884"}],
+)
+def test_example_with_custom_source_or_broker_requires_mode(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    monkeypatch.chdir(config_file.parent)
+    example = Path("input.example.json")
+    example.write_text(config_file.read_text().replace('"localhost"', '"mosquitto"'))
+    with pytest.raises(ConfigError, match="Set APP_MODE"):
+        load_config(env=env)
+    assert load_config(env={**env, "APP_MODE": "demo"}).mode == "demo"
+
+
+def test_example_with_changed_broker_requires_mode(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(config_file.parent)
+    Path("input.example.json").write_bytes(config_file.read_bytes())
+    with pytest.raises(ConfigError, match="Set APP_MODE"):
+        load_config(env={})
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 from itertools import cycle
 
-from airwet.processing import NO_CONNECTION, SensorReading
+from airwet.models import NO_CONNECTION, SensorReading
 
 _STABLE_READING = SensorReading(registers=(40, 230))
 _UNAVAILABLE = SensorReading(error=NO_CONNECTION)

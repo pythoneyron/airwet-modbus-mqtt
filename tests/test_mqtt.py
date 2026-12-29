@@ -10,9 +10,9 @@ from paho.mqtt.enums import CallbackAPIVersion, MQTTErrorCode
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 
-from airwet.config import MqttConfig, ZoneConfig
+from airwet.config import MqttConfig
+from airwet.models import ZoneConfig, ZoneResult
 from airwet.mqtt import MqttPublisher, build_payload
-from airwet.processing import ZoneResult
 
 _CONFIG = MqttConfig(host="broker.test", port=1884, topic="custom/zones")
 _ZONE = ZoneConfig("237", 2, "Детская и Спальня", True, 35, (6, 5))

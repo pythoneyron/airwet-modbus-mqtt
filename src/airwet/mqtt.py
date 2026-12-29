@@ -6,8 +6,8 @@ from paho.mqtt.enums import CallbackAPIVersion, MQTTErrorCode
 from paho.mqtt.properties import Properties
 from paho.mqtt.reasoncodes import ReasonCode
 
-from airwet.config import MqttConfig, ZoneConfig
-from airwet.processing import ZoneResult
+from airwet.config import MqttConfig
+from airwet.models import ZoneConfig, ZoneResult
 
 logger = logging.getLogger(__name__)
 

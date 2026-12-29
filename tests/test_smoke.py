@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import subprocess
@@ -20,6 +21,9 @@ def _environment(path: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 def test_module_entry_point(config_file: Path, tmp_path: Path, signum: signal.Signals) -> None:
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    config["poll_interval"] = 120_000
+    config_file.write_text(json.dumps(config), encoding="utf-8")
     log_path = tmp_path / "app.log"
     with (
         log_path.open("w", encoding="utf-8") as log,
@@ -47,7 +51,7 @@ def test_module_entry_point(config_file: Path, tmp_path: Path, signum: signal.Si
                 process.wait(timeout=5)
 
     log_text = log_path.read_text(encoding="utf-8")
-    assert "Airwet starting (mode=demo, zones=2, sensors=3, poll_interval=1s)" in log_text
+    assert "Airwet starting (mode=demo, zones=2, sensors=3, poll_interval=120s)" in log_text
     assert "MQTT client stopped" in log_text
     assert "Airwet stopped" in log_text
 

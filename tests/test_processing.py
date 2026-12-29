@@ -3,10 +3,8 @@ from types import MappingProxyType
 
 import pytest
 
-from airwet.config import ZoneConfig
+from airwet.models import SensorReading, ZoneConfig, ZoneResult
 from airwet.processing import (
-    SensorReading,
-    ZoneResult,
     calculate_humidity_request,
     decode_registers,
     process_zone,

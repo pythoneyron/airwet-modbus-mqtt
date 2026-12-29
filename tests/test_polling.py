@@ -10,10 +10,10 @@ import paho.mqtt.client as mqtt
 import pytest
 
 from airwet.__main__ import main
-from airwet.config import AppConfig, ConfigError, ZoneConfig, parse_config
+from airwet.config import AppConfig, ConfigError, parse_config
+from airwet.models import SensorReading, ZoneConfig, ZoneResult
 from airwet.mqtt import MqttPublisher
-from airwet.polling import poll_once, run_processing_loop
-from airwet.processing import SensorReading, ZoneResult
+from airwet.polling import StopFlag, poll_once, run_processing_loop
 
 
 @pytest.fixture
@@ -152,6 +152,14 @@ def test_shutdown_between_zones(config: AppConfig) -> None:
     io.publisher.publish.assert_called_once()
 
 
+def test_stop_flag_interrupts_long_wait() -> None:
+    flag = StopFlag()
+    with patch("airwet.polling.sleep", side_effect=lambda _seconds: flag.set()) as sleep:
+        assert flag.wait(3600)
+    sleep.assert_called_once_with(0.1)
+    assert flag.is_set()
+
+
 @pytest.fixture
 def app_dependencies(config: AppConfig) -> Iterator[MagicMock]:
     deps = MagicMock()
@@ -178,7 +186,7 @@ def test_main_selects_reader_and_closes_components(
     config = config.model_copy(update={"mode": mode})
     deps.load_config.return_value = config
 
-    def stop_loop(_config: AppConfig, _reader: object, _publisher: object, event: Event) -> None:
+    def stop_loop(_config: AppConfig, _reader: object, _publisher: object, event: StopFlag) -> None:
         assert not event.is_set()
         handler = deps.register_signal.call_args_list[1].args[1]
         handler(signal.SIGTERM, None)

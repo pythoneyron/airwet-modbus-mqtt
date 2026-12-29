@@ -1,13 +1,12 @@
 import logging
 import signal
-from threading import Event
 from types import FrameType
 
 from airwet.config import ConfigError, load_config
 from airwet.demo import DemoReader
 from airwet.modbus import ModbusReader
 from airwet.mqtt import MqttPublisher
-from airwet.polling import run_processing_loop
+from airwet.polling import StopFlag, run_processing_loop
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +22,7 @@ def main() -> int:
         logger.error("%s", exc)
         return 1
 
-    stop_event = Event()
+    stop_event = StopFlag()
 
     def request_stop(_signum: int, _frame: FrameType | None) -> None:
         stop_event.set()

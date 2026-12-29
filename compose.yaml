@@ -11,12 +11,13 @@ services:
     environment:
       MQTT_HOST:
       MQTT_PORT:
-      CONFIG_PATH: ${CONFIG_PATH-/app/input.json}
-      APP_MODE: ${APP_MODE-demo}
+      CONFIG_PATH: ${CONFIG_PATH-/app/input.example.json}
+      CONFIG_FILE: ${CONFIG_FILE:-./input.example.json}
+      APP_MODE:
     volumes:
       - type: bind
         source: ${CONFIG_FILE:-./input.example.json}
-        target: ${CONFIG_PATH:-/app/input.json}
+        target: ${CONFIG_PATH:-/app/input.example.json}
         read_only: true
         bind:
           create_host_path: false

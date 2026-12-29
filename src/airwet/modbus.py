@@ -7,7 +7,7 @@ from pymodbus.pdu import ExceptionResponse, ModbusPDU
 from serial import SerialTimeoutException  # type: ignore[import-untyped]
 
 from airwet.config import ModbusConfig
-from airwet.processing import INVALID_DATA, NO_CONNECTION, SensorReading
+from airwet.models import INVALID_DATA, NO_CONNECTION, SensorReading
 
 logger = logging.getLogger(__name__)
 

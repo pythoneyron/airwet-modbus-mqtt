@@ -1,8 +1,8 @@
 import pytest
 
-from airwet.config import ZoneConfig
 from airwet.demo import DemoReader
-from airwet.processing import SensorReading, process_zone
+from airwet.models import SensorReading, ZoneConfig
+from airwet.processing import process_zone
 
 
 @pytest.mark.parametrize(

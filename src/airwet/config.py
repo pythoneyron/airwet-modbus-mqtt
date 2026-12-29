@@ -1,7 +1,6 @@
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
 from threading import TIMEOUT_MAX
@@ -18,6 +17,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from airwet.models import ZoneConfig
 
 _PARITY_CODES = {"none": "N", "even": "E", "odd": "O"}
 
@@ -60,7 +61,7 @@ MqttTopic = Annotated[Utf8Name, AfterValidator(_topic)]
 ZoneId = Annotated[MqttTopic, AfterValidator(_zone_segment)]
 Address = Annotated[int, Field(ge=1, le=247)]
 HumidityTarget = Annotated[int, Field(ge=1, le=99)]
-# Event.wait() and POSIX PySerial's select() share Python's timeout range.
+# Keep intervals within Python's timeout range, including POSIX PySerial's select().
 Milliseconds = Annotated[int, Field(gt=0, le=int(TIMEOUT_MAX * 1000))]
 
 
@@ -121,16 +122,6 @@ class MqttConfig(_ConfigModel):
             ):
                 raise ValueError("must be a valid IP address or hostname") from None
         return value
-
-
-@dataclass(frozen=True, slots=True)
-class ZoneConfig:
-    id: str
-    num: int
-    name: str
-    enabled: bool
-    target: int
-    sensor_addresses: tuple[int, ...]
 
 
 class _Humidity(_ConfigModel):
@@ -213,9 +204,11 @@ class AppConfig(_ConfigModel):
 
 
 def _business_errors(config: AppConfig) -> list[str]:
-    """Check relationships between already validated zones and MQTT settings."""
+    """Check relationships between already validated settings."""
     seen: dict[int, str] = {}
     errors: list[str] = []
+    if config.mode == "rtu" and config.modbus.bytesize != 8:
+        errors.append("modbus.dataBits must be 8 in RTU mode")
     for zone in config.zones:
         zone_path = f"zones.{zone.id}"
         if len(f"{config.mqtt.topic}/{zone.id}".encode()) > 65535:
@@ -297,4 +290,20 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
         ) from exc
     except (ValueError, RecursionError) as exc:
         raise ConfigError(f"{path}: invalid JSON ({exc})") from exc
-    return parse_config(data, env=environment)
+    config = parse_config(data, env=environment)
+    if "APP_MODE" not in environment:
+        example_path = Path("input.example.json")
+        # Compose forwards the host file name because the mount target can be identical.
+        custom_file = (
+            path.absolute() != example_path.absolute()
+            or Path(environment.get("CONFIG_FILE", str(example_path))) != example_path
+        )
+        custom_broker = (
+            config.mqtt.host != "mosquitto"
+            or config.mqtt.port != 1883
+            or "MQTT_HOST" in environment
+            or "MQTT_PORT" in environment
+        )
+        if custom_file or custom_broker:
+            raise ConfigError("Set APP_MODE=demo or APP_MODE=rtu for custom configurations")
+    return config
